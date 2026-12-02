@@ -908,8 +908,8 @@ function renderChips() {
     const box = root.querySelector('.extcart-chips');
     const chips = [
         ['all', '전체', shown.length],
-        ['fav', '즐겨찾기', base.filter(item => isFav(item.name)).length],
         ['update', '업데이트 있음', shown.filter(hasUpdate).length],
+        ['fav', '즐겨찾기', base.filter(item => isFav(item.name)).length],
         ['cart', '담은 것', state.cart.size],
     ];
     box.replaceChildren();
