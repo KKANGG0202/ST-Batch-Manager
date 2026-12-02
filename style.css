@@ -359,6 +359,11 @@ body.salty #extcart_root {
     font-weight: 600;
 }
 
+#extcart_root .extcart-row .extcart-star {
+    margin-right: 4px;
+    color: var(--xc-warn);
+}
+
 /* The user's own memo: one quiet line under the name */
 #extcart_root .extcart-row .extcart-note {
     margin-top: 2px;

@@ -63,6 +63,7 @@ const defaultSettings = Object.freeze({
     ttlHours: 6,       // how long update-check results are remembered
     autoCheck: true,   // check for updates in the background when the cart opens
     notes: {},         // the user's own memo per extension: { extension name: text }
+    favorites: [],     // extension names the user starred
 });
 
 const state = {
@@ -104,6 +105,7 @@ function getSettings() {
         }
     }
     if (!settings.notes || typeof settings.notes !== 'object' || Array.isArray(settings.notes)) settings.notes = {};
+    if (!Array.isArray(settings.favorites)) settings.favorites = [];
     return settings;
 }
 
@@ -119,6 +121,16 @@ function setNote(name, text) {
     const value = String(text || '').replace(/\s+/g, ' ').trim().slice(0, NOTE_MAX);
     if (value) settings.notes[name] = value;
     else delete settings.notes[name];
+    SillyTavern.getContext().saveSettingsDebounced();
+}
+
+function isFav(name) {
+    return getSettings().favorites.includes(name);
+}
+
+function toggleFav(name) {
+    const settings = getSettings();
+    settings.favorites = isFav(name) ? settings.favorites.filter(n => n !== name) : [...settings.favorites, name];
     SillyTavern.getContext().saveSettingsDebounced();
 }
 
@@ -191,7 +203,7 @@ function saveCache() {
 function loadView() {
     try {
         const saved = JSON.parse(localStorage.getItem(VIEW_KEY) || '{}');
-        if (['all', 'update', 'cart'].includes(saved.filter)) state.filter = saved.filter;
+        if (['all', 'fav', 'update', 'cart'].includes(saved.filter)) state.filter = saved.filter;
         state.showOn = saved.showOn !== false;
         state.showOff = saved.showOff !== false;
         // older versions stored "on" / "off" as the filter itself
@@ -294,9 +306,10 @@ function visibleItems() {
         if (state.filter === 'cart') return state.cart.has(item.name);
         if (!item.thirdParty && !state.showSystem) return false;
         if (!matchesState(item)) return false;
+        if (state.filter === 'fav') return isFav(item.name);
         if (state.filter === 'update') return hasUpdate(item);
         return true;
-    }).sort((a, b) => Number(hasUpdate(b)) - Number(hasUpdate(a))); // updates first; the sort is stable, so names stay in order
+    }).sort((a, b) => (Number(isFav(b.name)) - Number(isFav(a.name))) || (Number(hasUpdate(b)) - Number(hasUpdate(a)))); // favorites, then updates; the sort is stable, so names stay in order
 }
 
 // ---------------------------------------------------------------------------
@@ -406,7 +419,9 @@ async function fetchVersion(item) {
 /** Checks for updates. `force` re-checks everything, otherwise only entries older than the remember time. */
 async function checkVersions(force, onlyItems = null) {
     if (state.checking) return;
-    const candidates = (onlyItems || state.items).filter(item => item.thirdParty && (force || isStale(item.name)));
+    const candidates = (onlyItems || state.items)
+        .filter(item => item.thirdParty && (force || isStale(item.name)))
+        .sort((a, b) => Number(isFav(b.name)) - Number(isFav(a.name))); // starred extensions are checked first
     if (candidates.length === 0) return;
     state.checking = true;
     state.checkDone = 0;
@@ -778,7 +793,7 @@ function createRoot() {
         ]),
         el('div', { cls: 'extcart-status-row' }, [
             el('div', { cls: 'extcart-status' }),
-            el('button', { cls: 'extcart-btn extcart-small', type: 'button', title: '업데이트 지금 다시 확인', onclick: () => checkVersions(true) }, [icon('fa-rotate'), el('span', { text: '다시 확인' })]),
+            el('button', { cls: 'extcart-btn extcart-small', type: 'button', title: '업데이트 지금 다시 확인', onclick: () => checkVersions(true, state.filter === 'fav' ? state.items.filter(item => isFav(item.name)) : null) }, [icon('fa-rotate'), el('span', { text: '다시 확인' })]),
         ]),
     ]);
 
@@ -893,6 +908,7 @@ function renderChips() {
     const box = root.querySelector('.extcart-chips');
     const chips = [
         ['all', '전체', shown.length],
+        ['fav', '즐겨찾기', base.filter(item => isFav(item.name)).length],
         ['update', '업데이트 있음', shown.filter(hasUpdate).length],
         ['cart', '담은 것', state.cart.size],
     ];
@@ -1009,7 +1025,10 @@ function buildRow(item) {
 
     const row = el('div', { cls: `extcart-row${hasUpdate(item) ? ' extcart-row-update' : ''}${action ? ' extcart-picked' : ''}${item.disabled ? ' extcart-row-off' : ''}` }, [
         el('div', { cls: 'extcart-info' }, [
-            el('div', { cls: 'extcart-name', text: item.title, title: item.folder }),
+            el('div', { cls: 'extcart-name', title: item.folder }, [
+                isFav(item.name) ? el('span', { cls: 'extcart-star', text: '★', 'aria-label': '즐겨찾기' }) : null,
+                item.title,
+            ]),
             meta,
             note ? el('div', { cls: 'extcart-note', text: note, title: note }) : null,
         ]),
@@ -1158,6 +1177,18 @@ function showDetails(name) {
             },
         }, [icon('fa-rotate'), el('span', { text: '이 확장만 업데이트 확인' })]));
     }
+    const starred = isFav(item.name);
+    buttons.append(el('button', {
+        cls: 'extcart-btn extcart-wide',
+        type: 'button',
+        'aria-pressed': starred ? 'true' : 'false',
+        onclick: () => {
+            toggleFav(item.name);
+            renderChips();
+            renderList();
+            if (state.open) showDetails(item.name);
+        },
+    }, [icon('fa-star'), el('span', { text: starred ? '즐겨찾기 빼기' : '즐겨찾기' })]));
     // Memo is optional, so it only takes one button here; the text is typed in a small popup
     buttons.append(el('button', {
         cls: 'extcart-btn extcart-wide',
