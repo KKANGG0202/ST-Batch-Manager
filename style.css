@@ -570,6 +570,45 @@ body.salty #extcart_root {
     font-weight: 700;
 }
 
+/* ---- install / export sheets ---- */
+#extcart_root .extcart-textarea {
+    flex: none;
+    width: 100%;
+    margin: 0 !important;
+    font-size: 16px; /* 16px keeps mobile browsers from zooming in on focus */
+    line-height: 1.4;
+    resize: vertical;
+    overflow-wrap: anywhere;
+}
+
+#extcart_root .extcart-preview {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+#extcart_root .extcart-check.extcart-check-row {
+    display: flex;
+    width: 100%;
+    min-height: 46px;
+    gap: 10px;
+    text-align: left;
+}
+
+#extcart_root .extcart-check.extcart-check-row,
+#extcart_root .extcart-check.extcart-check-row span {
+    white-space: normal !important;
+}
+
+#extcart_root .extcart-block {
+    display: block;
+}
+
+#extcart_root .extcart-install-open {
+    flex: none;
+    white-space: nowrap !important;
+}
+
 /* ---- phone: use the whole screen ---- */
 @media (max-width: 760px) {
     #extcart_root .extcart-panel {

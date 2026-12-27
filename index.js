@@ -1,14 +1,15 @@
 /*
  * Extension Cart (확장 장바구니)
  *
- * Pick an action for many extensions at once (update / enable / disable / delete / reinstall),
+ * Pick an action for many extensions at once (install / update / enable / disable / delete / reinstall),
  * apply them in one go, and reload the page only once at the end.
  *
  * What this file talks to:
  *   - SillyTavern's own server endpoints under /api/extensions/* (same ones the Manage dialog uses)
  *   - SillyTavern settings (extension_settings.disabledExtensions, and this extension's own settings)
  *   - localStorage of this browser (remembered update-check results)
- * It never contacts any other server and never reads API keys or chats.
+ * It never contacts any other server itself and never reads API keys or chats. For an install, the
+ * SillyTavern server downloads the repository from the address the user entered.
  */
 
 import {
@@ -49,6 +50,7 @@ const SELF = (() => {
 })();
 
 const ACTION_LABEL = Object.freeze({
+    install: '설치',
     update: '업데이트',
     enable: '켜기',
     disable: '끄기',
@@ -64,6 +66,7 @@ const defaultSettings = Object.freeze({
     autoCheck: true,   // check for updates in the background when the cart opens
     notes: {},         // the user's own memo per extension: { extension name: text }
     favorites: [],     // extension names the user starred
+    deleted: [],       // recently deleted: [{ title, folder, url, branch, global, at }], newest first
 });
 
 const state = {
@@ -74,6 +77,9 @@ const state = {
     checkTotal: 0,
     items: [],
     cart: new Map(),      // extension name -> action
+    installs: new Map(),  // folder name in lower case -> { url, branch, folder, title, global } waiting to be installed
+    installText: '',      // what was typed in the install sheet, kept when the sheet is closed by accident
+    installedNow: new Set(), // folders installed during this page session (ST lists them only after a reload)
     progress: new Map(),  // extension name -> 'run' | 'ok' | 'fail'
     removed: new Set(),   // deleted during this page session (still listed by ST until reload)
     versions: {},         // extension name -> version info
@@ -85,6 +91,7 @@ const state = {
     showSystem: false,
     search: '',
     needsReload: false,
+    sheet: '',            // title of the open sheet, '' when none is open
 };
 
 let root = null;
@@ -106,6 +113,7 @@ function getSettings() {
     }
     if (!settings.notes || typeof settings.notes !== 'object' || Array.isArray(settings.notes)) settings.notes = {};
     if (!Array.isArray(settings.favorites)) settings.favorites = [];
+    if (!Array.isArray(settings.deleted)) settings.deleted = [];
     return settings;
 }
 
@@ -313,6 +321,145 @@ function visibleItems() {
 }
 
 // ---------------------------------------------------------------------------
+// Repository addresses (install, export, recently deleted)
+// ---------------------------------------------------------------------------
+
+const DELETED_MAX = 30;
+const REPO_HOSTS = ['github.com', 'gitlab.com', 'codeberg.org', 'bitbucket.org', 'gitee.com'];
+// First path parts that are site pages, not accounts
+const NOT_OWNERS = ['orgs', 'topics', 'settings', 'sponsors', 'marketplace', 'features', 'search', 'explore', 'login', 'about', 'users', 'apps'];
+
+function safeDecode(text) {
+    try { return decodeURIComponent(text); } catch { return text; }
+}
+
+/** Turns one address into { url, branch, folder, title }, or null when it does not point to a repository. */
+function parseRepoUrl(raw) {
+    let text = String(raw || '').trim();
+    const ssh = text.match(/^(?:ssh:\/\/)?git@([^:/]+)[:/](.+)$/i);
+    if (ssh) text = `https://${ssh[1]}/${ssh[2]}`;
+    let parsed;
+    try { parsed = new URL(text); } catch { return null; }
+    if (!['http:', 'https:'].includes(parsed.protocol)) return null;
+
+    const host = parsed.host.toLowerCase().replace(/^www\./, '');
+    const known = REPO_HOSTS.includes(host);
+    const parts = parsed.pathname.split('/').filter(Boolean);
+    let branch = '';
+    let repo;
+
+    if (known) {
+        if (parts.length < 2 || NOT_OWNERS.includes(parts[0].toLowerCase())) return null;
+        // GitLab may nest groups: everything before "/-/" is the project path
+        const dash = parts.indexOf('-');
+        const size = host === 'gitlab.com' ? (dash > 1 ? dash : parts.length) : 2;
+        repo = parts.slice(0, size);
+        let rest = parts.slice(size);
+        if (rest[0] === '-') rest = rest.slice(1);
+        if (rest[0] === 'tree' && rest.length > 1) branch = rest.slice(1).join('/');
+        else if (host === 'codeberg.org' && rest[0] === 'src' && rest[1] === 'branch') branch = rest.slice(2).join('/');
+    } else {
+        // Unknown site: only an address that clearly names a git repository
+        if (parts.length === 0 || !/\.git$/i.test(parts[parts.length - 1])) return null;
+        repo = parts;
+    }
+
+    const wanted = parsed.hash.match(/^#branch=(.+)$/); // written by our own export
+    if (wanted) branch = wanted[1];
+    const folder = safeDecode(repo[repo.length - 1]).replace(/\.git$/i, '');
+    if (!folder || folder.startsWith('.')) return null;
+    const path = known ? repo.join('/').replace(/\.git$/i, '') : repo.join('/');
+    return { url: `${known ? 'https:' : parsed.protocol}//${known ? host : parsed.host}/${path}`, branch: safeDecode(branch), folder, title: folder };
+}
+
+/** Finds repository addresses in free text, whatever stands between them (new lines, spaces, commas, words). */
+function findRepoUrls(text) {
+    const found = [];
+    const unknown = [];
+    const tokens = String(text || '')
+        .replace(/https?:\/\//gi, ' $&')
+        .split(/[^A-Za-z0-9\-._~:/?#@%+=&]+/);
+    for (let token of tokens) {
+        token = token.replace(/[.:;!?&=#]+$/, '');
+        const bare = token.toLowerCase().replace(/^www\./, '');
+        if (REPO_HOSTS.some(host => bare.startsWith(`${host}/`))) token = `https://${token}`;
+        if (!/^(https?:\/\/.|(ssh:\/\/)?git@.)/i.test(token)) continue;
+        const repo = parseRepoUrl(token);
+        if (repo) found.push(repo);
+        else if (!unknown.includes(token)) unknown.push(token);
+    }
+    return { found, unknown };
+}
+
+function sameRepo(a, b) {
+    const key = (url) => (parseRepoUrl(url)?.url || String(url || '')).replace(/\.git$/i, '').toLowerCase();
+    return Boolean(a && b) && key(a) === key(b);
+}
+
+/** Last known address and branch of an installed extension ('' when never seen). */
+function knownSource(name) {
+    const info = state.versions[name] || {};
+    return { url: info.remoteUrl || info.lastUrl || '', branch: (info.remoteUrl ? info.branch : info.lastBranch) || '' };
+}
+
+/** Why this repository cannot be put in the cart, or '' when it can. */
+function installBlock(repo) {
+    const key = repo.folder.toLowerCase();
+    if (state.installedNow.has(key)) return '방금 설치했어요';
+    const thirdParty = state.items.filter(item => item.thirdParty);
+    if (thirdParty.some(item => sameRepo(knownSource(item.name).url, repo.url))) return '이미 설치돼 있어요';
+    const twin = thirdParty.find(item => item.folder.toLowerCase() === key);
+    if (twin) {
+        return knownSource(twin.name).url
+            ? '폴더 이름이 같은 다른 확장이 설치돼 있어요. 먼저 그 확장을 지워야 해요'
+            : '같은 이름의 폴더가 이미 있어요';
+    }
+    const waiting = state.installs.get(key);
+    if (waiting) return sameRepo(waiting.url, repo.url) ? '이미 담겨 있어요' : '폴더 이름이 같은 다른 확장이 담겨 있어요';
+    return '';
+}
+
+/** Sorts pasted text into what can be installed and what cannot (with the reason). */
+function readInstallText(text) {
+    const { found, unknown } = findRepoUrls(text);
+    const ready = [];
+    const skipped = [];
+    for (const repo of found) {
+        const twin = ready.find(other => other.folder.toLowerCase() === repo.folder.toLowerCase());
+        if (twin && sameRepo(twin.url, repo.url) && twin.branch === repo.branch) continue; // the same line twice
+        const reason = installBlock(repo) || (twin ? (sameRepo(twin.url, repo.url) ? '같은 저장소를 두 번 적었어요 (브랜치가 달라요)' : '폴더 이름이 같은 주소가 위에 있어요') : '');
+        if (reason) skipped.push({ label: repo.url, reason });
+        else ready.push(repo);
+    }
+    for (const url of unknown) skipped.push({ label: url, reason: '저장소 주소가 아닌 것 같아요. 맞다면 끝에 .git 을 붙여 보세요' });
+    return { ready, skipped };
+}
+
+function addInstall(repo) {
+    state.installs.set(repo.folder.toLowerCase(), { url: repo.url, branch: repo.branch || '', folder: repo.folder, title: repo.title || repo.folder, global: Boolean(repo.global) });
+}
+
+/** Stand-in for a list item, so an install can go through the same steps as the other actions. */
+function installItem(entry) {
+    return { ...entry, name: `install:${entry.folder.toLowerCase()}`, install: entry, manifest: {}, thirdParty: true };
+}
+
+/** Remembers where a deleted extension came from. Returns false when its address is not known. */
+function rememberDeleted(item, source) {
+    const repo = parseRepoUrl(source.url);
+    if (!repo) return false;
+    const settings = getSettings();
+    const entry = { title: item.title, folder: repo.folder, url: repo.url, branch: source.branch || '', global: item.type === 'global', at: Date.now() };
+    settings.deleted = [entry, ...settings.deleted.filter(old => old && !sameRepo(old.url, repo.url))].slice(0, DELETED_MAX);
+    return true;
+}
+
+function forgetDeleted(url) {
+    const settings = getSettings();
+    settings.deleted = settings.deleted.filter(old => old && !sameRepo(old.url, url));
+}
+
+// ---------------------------------------------------------------------------
 // Server calls
 // ---------------------------------------------------------------------------
 
@@ -392,10 +539,13 @@ async function failText(response) {
 }
 
 async function fetchVersion(item) {
+    // A failed check forgets the result but keeps the last known address (for export and "recently deleted").
+    // It is kept under other names on purpose: "reinstall" must not trust an address that just failed.
+    const known = knownSource(item.name);
     try {
         const response = await postJson(api('version'), serverBody(item), CHECK_TIMEOUT);
         if (!response.ok) {
-            state.versions[item.name] = { error: await failText(response), at: Date.now() };
+            state.versions[item.name] = { error: await failText(response), lastUrl: known.url, lastBranch: known.branch, at: Date.now() };
             return;
         }
         const data = await response.json();
@@ -412,7 +562,7 @@ async function fetchVersion(item) {
         };
     } catch (error) {
         console.warn(LOG, 'Version check failed for', item.name, error);
-        state.versions[item.name] = { error: connectError(error), at: Date.now() };
+        state.versions[item.name] = { error: connectError(error), lastUrl: known.url, lastBranch: known.branch, at: Date.now() };
     }
 }
 
@@ -517,6 +667,69 @@ async function doUpdate(item, force = false) {
     }
 }
 
+/** Installs one repository. SillyTavern loads it after the page reload. */
+async function doInstall(item) {
+    const { url, branch, folder, global } = item.install;
+    try {
+        const response = await postJson('/api/extensions/install', { url, global, branch });
+        if (response.status === 409) {
+            return { status: 'fail', detail: '같은 이름의 폴더가 이미 있어요' };
+        }
+        if (response.status === 500) {
+            return { status: 'fail', detail: `설치하지 못했어요. 주소${branch ? '나 브랜치' : ''}가 틀렸거나, 비공개·삭제된 저장소거나, 실리태번 확장이 아닐 수 있어요. 자세한 이유는 서버 창(검은 창)에 나와요` };
+        }
+        if (!response.ok) {
+            return { status: 'fail', detail: await failText(response) };
+        }
+        const data = await response.json();
+        const folderName = String(data.folderName || folder);
+        const name = `${THIRD_PARTY}${folderName}`;
+        state.installedNow.add(folderName.toLowerCase());
+        state.removed.delete(name);
+        forgetDeleted(url);
+
+        const manifest = await readManifest(name);
+        const disabled = (extension_settings.disabledExtensions || []).includes(name);
+        await callHook({ name, manifest, disabled }, 'install');
+        return {
+            status: 'ok',
+            title: String(data.display_name || folderName),
+            installedName: name,
+            dependencies: Array.isArray(manifest.dependencies) ? manifest.dependencies.map(String) : [],
+            detail: disabled ? '예전에 꺼 둔 확장이라 꺼진 상태예요' : '',
+        };
+    } catch (error) {
+        console.error(LOG, 'Install failed', url, error);
+        return { status: 'fail', detail: error && error.name === 'AbortError' ? '시간 초과 — 서버가 5분 동안 대답하지 않았어요. 새로고침한 뒤 설치됐는지 먼저 확인해 주세요' : connectError(error) };
+    }
+}
+
+async function readManifest(name) {
+    try {
+        const response = await fetch(`/scripts/extensions/${name}/manifest.json`, { cache: 'no-store' });
+        const manifest = response.ok ? await response.json() : null;
+        return manifest && typeof manifest === 'object' ? manifest : {};
+    } catch {
+        return {};
+    }
+}
+
+/** Extensions that the newly installed ones need but that are missing or turned off. */
+function missingDependencies(results) {
+    const installed = new Set(results.map(r => r.installedName).filter(Boolean));
+    const disabledList = extension_settings.disabledExtensions || [];
+    const lines = [];
+    for (const r of results) {
+        for (const dep of r.dependencies || []) {
+            const here = installed.has(dep) || state.items.some(item => item.name === dep);
+            const short = dep.replace(THIRD_PARTY, '');
+            if (!here) lines.push(`「${r.title}」에 필요한 ${short} 이(가) 설치돼 있지 않아요.`);
+            else if (disabledList.includes(dep)) lines.push(`「${r.title}」에 필요한 ${short} 이(가) 꺼져 있어요.`);
+        }
+    }
+    return lines;
+}
+
 /** Server plugin only: go back to the commit the extension was on before its last update. */
 async function doRollback(item) {
     try {
@@ -561,9 +774,11 @@ async function doDelete(item) {
         if (!response.ok) {
             return { status: 'fail', detail: await failText(response) };
         }
+        const kept = rememberDeleted(item, knownSource(item.name));
         delete state.versions[item.name];
         state.removed.add(item.name);
-        return { status: 'ok', detail: '' };
+        state.installedNow.delete(item.folder.toLowerCase());
+        return { status: 'ok', detail: kept ? '「최근 삭제한 확장」에 주소를 남겨 뒀어요' : '' };
     } catch (error) {
         console.error(LOG, 'Delete failed', item.name, error);
         return { status: 'fail', detail: connectError(error) };
@@ -589,9 +804,10 @@ async function doReinstall(item) {
     try {
         const installed = await postJson('/api/extensions/install', { url, global: item.type === 'global', branch: info.branch || '' });
         if (!installed.ok) {
+            rememberDeleted(item, { url, branch: info.branch });
             state.removed.add(item.name);
             delete state.versions[item.name];
-            return { status: 'fail', critical: true, detail: `폴더는 지워졌는데 설치에 실패했어요. 확장 설치에 이 주소를 직접 넣어 주세요: ${url} (${await failText(installed)})` };
+            return { status: 'fail', critical: true, detail: `폴더는 지워졌는데 설치에 실패했어요. 「확장 설치」의 「최근 삭제한 확장」에서 다시 담을 수 있어요: ${url} (${await failText(installed)})` };
         }
         const data = await installed.json();
         state.versions[item.name] = { ...info, isUpToDate: true, at: Date.now() };
@@ -599,8 +815,9 @@ async function doReinstall(item) {
         return { status: 'ok', detail: note };
     } catch (error) {
         console.error(LOG, 'Reinstall (install step) failed', item.name, error);
+        rememberDeleted(item, { url, branch: info.branch });
         state.removed.add(item.name);
-        return { status: 'fail', critical: true, detail: `폴더는 지워졌는데 설치 요청이 끊겼어요. 확장 설치에 이 주소를 직접 넣어 주세요: ${url}` };
+        return { status: 'fail', critical: true, detail: `폴더는 지워졌는데 설치 요청이 끊겼어요. 「확장 설치」의 「최근 삭제한 확장」에서 다시 담을 수 있어요: ${url}` };
     }
 }
 
@@ -639,9 +856,11 @@ function collectWarnings() {
 }
 
 function cartEntries() {
-    return [...state.cart.entries()]
+    const picked = [...state.cart.entries()]
         .map(([name, action]) => ({ item: findItem(name), action }))
         .filter(entry => entry.item && can(entry.item, entry.action));
+    const installs = [...state.installs.values()].map(entry => ({ item: installItem(entry), action: 'install' }));
+    return [...installs, ...picked];
 }
 
 function cartSummary() {
@@ -653,10 +872,16 @@ function cartSummary() {
 async function confirmApply(entries) {
     const risky = entries.filter(entry => ['delete', 'disable', 'reinstall', 'force', 'rollback'].includes(entry.action));
     const warnings = collectWarnings();
-    if (risky.length === 0 && warnings.length === 0) return true;
+    const installs = entries.filter(entry => entry.action === 'install').map(entry => entry.item.install);
+    if (risky.length === 0 && warnings.length === 0 && installs.length === 0) return true;
 
     const { Popup, POPUP_RESULT } = SillyTavern.getContext();
     const parts = [];
+    if (installs.length > 0) {
+        const lines = installs.map(entry => esc(`${entry.url}${entry.branch ? ` (브랜치 ${entry.branch})` : ''}`));
+        parts.push(`<p style="text-align:left;overflow-wrap:anywhere"><b>${ACTION_LABEL.install} ${installs.length}개</b><br>${lines.join('<br>')}</p>`);
+        parts.push('<p style="text-align:left">확장은 채팅·설정·API 키에 접근할 수 있어요. 믿을 수 있는 곳에서 만든 것만 설치하세요.</p>');
+    }
     for (const action of ['delete', 'reinstall', 'force', 'rollback', 'disable']) {
         const names = risky.filter(entry => entry.action === action).map(entry => esc(entry.item.title));
         if (names.length > 0) {
@@ -664,7 +889,11 @@ async function confirmApply(entries) {
         }
     }
     if (risky.some(entry => entry.action === 'delete')) {
-        parts.push('<p style="text-align:left">삭제한 확장은 되돌릴 수 없어요.</p>');
+        parts.push('<p style="text-align:left">확장 폴더 안에 저장된 파일은 되돌릴 수 없어요. 확장 자체는 「최근 삭제한 확장」에서 다시 설치할 수 있어요.</p>');
+        const lost = risky.filter(entry => entry.action === 'delete' && !parseRepoUrl(knownSource(entry.item.name).url)).map(entry => esc(entry.item.title));
+        if (lost.length > 0) {
+            parts.push(`<p style="text-align:left"><b>다시 받을 주소를 모르는 확장</b><br>${lost.join(', ')}<br>지우면 「최근 삭제한 확장」에도 남지 않아요.</p>`);
+        }
     }
     if (risky.some(entry => entry.action === 'reinstall')) {
         parts.push('<p style="text-align:left">다시 설치는 폴더를 지우고 새로 받아요. 폴더 안에 따로 저장된 파일은 사라지고, 설치가 실패하면 확장이 지워진 채로 남아요.</p>');
@@ -733,7 +962,9 @@ async function applyCart() {
         // 3) reinstall, then delete
         for (const entry of others.filter(e => e.action === 'reinstall')) await run(entry, doReinstall);
         for (const entry of others.filter(e => e.action === 'delete')) await run(entry, doDelete);
-        // 4) this extension itself goes last
+        // 4) new installs, a few at a time
+        await runPool(others.filter(entry => entry.action === 'install'), POOL_SIZE, entry => run(entry, doInstall));
+        // 5) this extension itself goes last
         for (const entry of mine) {
             if (entry.action === 'update' || entry.action === 'force') await run(entry, item => doUpdate(item, entry.action === 'force'));
             else if (entry.action === 'rollback') await run(entry, doRollback);
@@ -755,6 +986,7 @@ async function applyCart() {
     }
 
     state.cart.clear();
+    state.installs.clear();
     state.progress.clear();
     if (results.some(result => result.status === 'ok')) state.needsReload = true;
     buildItems();
@@ -773,6 +1005,7 @@ function createRoot() {
 
     const head = el('div', { cls: 'extcart-head' }, [
         el('div', { cls: 'extcart-title', text: '확장 장바구니' }),
+        el('button', { cls: 'extcart-btn extcart-install-open', type: 'button', title: '확장 여러 개 설치 · 목록 내보내기 · 최근 삭제', onclick: () => showInstall() }, [icon('fa-plus'), el('span', { text: '확장 설치' })]),
         el('button', { cls: 'extcart-btn extcart-icononly', type: 'button', title: '설정', 'aria-label': '설정', onclick: () => showSettings() }, [icon('fa-gear')]),
         el('button', { cls: 'extcart-btn extcart-icononly', type: 'button', title: '닫기', 'aria-label': '닫기', onclick: () => closeCart() }, [icon('fa-xmark')]),
     ]);
@@ -804,7 +1037,7 @@ function createRoot() {
         el('div', { cls: 'extcart-list' }),
         el('div', { cls: 'extcart-foot' }, [
             el('div', { cls: 'extcart-foot-text' }),
-            el('button', { cls: 'extcart-btn extcart-small extcart-clear', type: 'button', title: '담은 것 모두 빼기', onclick: () => { if (!state.busy) { state.cart.clear(); renderAll(); } } }, [el('span', { text: '비우기' })]),
+            el('button', { cls: 'extcart-btn extcart-small extcart-clear', type: 'button', title: '담은 것 모두 빼기', onclick: () => { if (!state.busy) { state.cart.clear(); state.installs.clear(); renderAll(); } } }, [el('span', { text: '비우기' })]),
             el('button', { cls: 'extcart-btn extcart-primary extcart-apply', type: 'button', onclick: () => applyCart() }, [el('span', { text: '적용' })]),
         ]),
         el('div', { cls: 'extcart-sheet-wrap' }),
@@ -910,7 +1143,7 @@ function renderChips() {
         ['all', '전체', shown.length],
         ['update', '업데이트 있음', shown.filter(hasUpdate).length],
         ['fav', '즐겨찾기', base.filter(item => isFav(item.name)).length],
-        ['cart', '담은 것', state.cart.size],
+        ['cart', '담은 것', state.cart.size + state.installs.size],
     ];
     box.replaceChildren();
     for (const [key, label, count] of chips) {
@@ -960,14 +1193,20 @@ function renderFoot() {
     const summary = cartSummary();
     root.querySelector('.extcart-foot-text').textContent = summary || '확장 옆 단추를 눌러 할 일을 담아 주세요.';
     root.querySelector('.extcart-apply').disabled = !summary;
-    root.querySelector('.extcart-clear').hidden = state.cart.size === 0;
+    root.querySelector('.extcart-clear').hidden = state.cart.size + state.installs.size === 0;
 }
 
 function renderList() {
     const list = root.querySelector('.extcart-list');
     const items = visibleItems();
     list.replaceChildren();
-    if (items.length === 0) {
+    // Extensions waiting to be installed are shown on top
+    const query = state.search.trim().toLowerCase();
+    const installs = ['all', 'cart'].includes(state.filter)
+        ? [...state.installs.values()].filter(entry => !query || entry.title.toLowerCase().includes(query) || entry.url.toLowerCase().includes(query))
+        : [];
+    for (const entry of installs) list.append(buildInstallRow(entry));
+    if (items.length === 0 && installs.length === 0) {
         list.append(el('div', { cls: 'extcart-empty', text: '여기에 해당하는 확장이 없어요.' }));
         return;
     }
@@ -976,8 +1215,13 @@ function renderList() {
 
 function updateRow(name) {
     if (!root) return;
-    const item = findItem(name);
     const old = [...root.querySelectorAll('.extcart-row')].find(row => row.dataset.name === name);
+    if (name.startsWith('install:')) {
+        const entry = state.installs.get(name.slice('install:'.length));
+        if (old && entry) old.replaceWith(buildInstallRow(entry));
+        return;
+    }
+    const item = findItem(name);
     if (old && item) old.replaceWith(buildRow(item));
 }
 
@@ -995,6 +1239,39 @@ function actionButton(item, action, iconName, label) {
     }, [icon(iconName)]);
 }
 
+function progressTag(progress) {
+    const text = { run: '진행 중…', ok: '완료', fail: '실패' }[progress];
+    return el('span', { cls: `extcart-tag extcart-tag-${progress}`, text });
+}
+
+/** Row of an extension that is in the cart but not installed yet. */
+function buildInstallRow(entry) {
+    const key = entry.folder.toLowerCase();
+    const progress = state.progress.get(`install:${key}`);
+    const row = el('div', { cls: 'extcart-row extcart-picked' }, [
+        el('div', { cls: 'extcart-info' }, [
+            el('div', { cls: 'extcart-name', title: entry.folder, text: entry.title }),
+            el('div', { cls: 'extcart-meta' }, [
+                progress ? progressTag(progress) : el('span', { cls: 'extcart-tag extcart-tag-pick', text: `담음: ${ACTION_LABEL.install}` }),
+                entry.branch ? el('span', { cls: 'extcart-tag', text: `브랜치 ${entry.branch}` }) : null,
+            ]),
+            el('div', { cls: 'extcart-note', text: entry.url, title: entry.url }),
+        ]),
+        el('div', { cls: 'extcart-acts' }, [
+            el('button', {
+                cls: 'extcart-act', type: 'button', title: '빼기', 'aria-label': `${entry.title} 빼기`,
+                onclick: () => {
+                    if (state.busy) return;
+                    state.installs.delete(key);
+                    renderAll();
+                },
+            }, [icon('fa-xmark')]),
+        ]),
+    ]);
+    row.dataset.name = `install:${key}`;
+    return row;
+}
+
 function buildRow(item) {
     const info = state.versions[item.name];
     const action = state.cart.get(item.name);
@@ -1009,9 +1286,7 @@ function buildRow(item) {
     if (item.type === 'global') meta.append(el('span', { cls: 'extcart-tag', text: '전역' }));
     if (!item.thirdParty) meta.append(el('span', { cls: 'extcart-tag', text: '내장' }));
     if (item.isSelf) meta.append(el('span', { cls: 'extcart-tag', text: '이 확장' }));
-    if (progress === 'run') meta.append(el('span', { cls: 'extcart-tag extcart-tag-run', text: '진행 중…' }));
-    else if (progress === 'ok') meta.append(el('span', { cls: 'extcart-tag extcart-tag-ok', text: '완료' }));
-    else if (progress === 'fail') meta.append(el('span', { cls: 'extcart-tag extcart-tag-fail', text: '실패' }));
+    if (progress) meta.append(progressTag(progress));
     else if (action) meta.append(el('span', { cls: `extcart-tag extcart-tag-pick extcart-pick-${action}`, text: `담음: ${ACTION_LABEL[action]}` }));
 
     const note = getNote(item.name);
@@ -1083,6 +1358,7 @@ function openSheet(title, body, { closable = true } = {}) {
     wrap.replaceChildren(sheet);
     wrap.dataset.closable = closable ? '1' : '0';
     wrap.hidden = false;
+    state.sheet = title;
     wrap.onclick = (event) => {
         if (event.target === wrap && closable) closeSheet();
     };
@@ -1095,6 +1371,7 @@ function closeSheet() {
     if (wrap.hidden) return false;
     if (wrap.dataset.closable === '0') return true;
     wrap.hidden = true;
+    state.sheet = '';
     wrap.replaceChildren();
     return true;
 }
@@ -1248,6 +1525,199 @@ async function showChanges(name) {
     openSheet(`${item.title} — 바뀐 내용`, body);
 }
 
+// ---------------------------------------------------------------------------
+// UI: install, export, recently deleted
+// ---------------------------------------------------------------------------
+
+function showInstall() {
+    if (state.busy) return;
+    const picked = new Map(); // address + branch -> false when the user unticked it
+    const keyOf = (repo) => `${repo.url}#${repo.branch}`;
+
+    const input = el('textarea', {
+        cls: 'text_pole extcart-textarea', rows: '5', spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off',
+        'aria-label': '설치할 확장 주소',
+        placeholder: 'https://github.com/이름/확장1\nhttps://github.com/이름/확장2',
+    });
+    input.value = state.installText;
+    const preview = el('div', { cls: 'extcart-preview', 'aria-live': 'polite' });
+    const addLabel = el('span', { text: '담기' });
+    const addButton = el('button', { cls: 'extcart-btn extcart-wide extcart-primary', type: 'button' }, [icon('fa-cart-plus'), addLabel]);
+
+    const chosen = () => readInstallText(input.value).ready.filter(repo => picked.get(keyOf(repo)) !== false);
+
+    const draw = () => {
+        const { ready, skipped } = readInstallText(input.value);
+        preview.replaceChildren();
+        for (const repo of ready) {
+            const on = picked.get(keyOf(repo)) !== false;
+            preview.append(el('button', {
+                cls: `extcart-check extcart-check-row${on ? ' extcart-on' : ''}`, type: 'button', role: 'checkbox', 'aria-checked': on ? 'true' : 'false',
+                onclick: () => { picked.set(keyOf(repo), !on); draw(); },
+            }, [
+                el('span', { cls: 'extcart-box', 'aria-hidden': 'true' }, on ? [el('i', { cls: 'fa-solid fa-check' })] : []),
+                el('span', { cls: 'extcart-info' }, [
+                    el('b', { text: repo.folder }),
+                    el('span', { cls: 'extcart-hint extcart-block', text: `${repo.url}${repo.branch ? ` · 브랜치 ${repo.branch}` : ''}` }),
+                ]),
+            ]));
+        }
+        if (skipped.length > 0) {
+            const box = el('div', { cls: 'extcart-result-list' }, [el('div', { cls: 'extcart-result-head', text: `담지 않는 주소 ${skipped.length}개` })]);
+            for (const entry of skipped) {
+                box.append(el('div', { cls: 'extcart-result-line' }, [el('div', { text: entry.label }), el('div', { cls: 'extcart-hint', text: entry.reason })]));
+            }
+            preview.append(box);
+        }
+        if (ready.length === 0 && skipped.length === 0 && input.value.trim()) {
+            preview.append(el('div', { cls: 'extcart-hint', text: '글에서 저장소 주소를 찾지 못했어요.' }));
+        }
+        const count = chosen().length;
+        addLabel.textContent = count > 0 ? `${count}개 담기` : '담기';
+        addButton.disabled = count === 0;
+    };
+
+    let timer = null;
+    input.addEventListener('input', () => {
+        state.installText = input.value;
+        clearTimeout(timer);
+        timer = setTimeout(draw, 200);
+    });
+    addButton.addEventListener('click', () => {
+        clearTimeout(timer);
+        const repos = chosen();
+        if (repos.length === 0) { draw(); return; }
+        for (const repo of repos) addInstall(repo);
+        state.installText = '';
+        closeSheet();
+        state.filter = 'cart';
+        renderAll();
+    });
+
+    openSheet('확장 설치', [
+        el('div', { cls: 'extcart-hint', text: '주소를 한꺼번에 붙여넣으세요. 줄바꿈·띄어쓰기·쉼표 아무거로나 나눠도 되고, 다른 글이 섞여 있어도 주소만 찾아요.' }),
+        input,
+        preview,
+        addButton,
+        el('div', { cls: 'extcart-sheet-actions' }, [
+            el('button', { cls: 'extcart-btn extcart-wide', type: 'button', onclick: () => showExport() }, [icon('fa-file-export'), el('span', { text: '설치된 확장 목록 내보내기' })]),
+            el('button', { cls: 'extcart-btn extcart-wide', type: 'button', onclick: () => showDeleted() }, [icon('fa-trash-arrow-up'), el('span', { text: `최근 삭제한 확장 ${getSettings().deleted.length}` })]),
+        ]),
+    ]);
+    draw();
+}
+
+function backToInstall() {
+    return el('button', { cls: 'extcart-btn extcart-wide', type: 'button', onclick: () => showInstall() }, [icon('fa-arrow-left'), el('span', { text: '돌아가기' })]);
+}
+
+async function copyText(text, field) {
+    try {
+        await navigator.clipboard.writeText(text);
+        return true;
+    } catch { /* not allowed on plain http addresses: use the old way below */ }
+    try {
+        field.focus();
+        field.select();
+        return document.execCommand('copy');
+    } catch {
+        return false;
+    }
+}
+
+const EXPORT_TITLE = '확장 목록 내보내기';
+
+function showExport(withDisabled = true) {
+    const targets = state.items.filter(item => item.thirdParty && (withDisabled || !item.disabled));
+    const lines = [];
+    const noAddress = []; // no usable address: has to be copied by hand
+    const unchecked = [];
+    for (const item of targets) {
+        const source = knownSource(item.name);
+        const repo = parseRepoUrl(source.url);
+        const info = state.versions[item.name];
+        if (repo) lines.push(`${item.title.replace(/https?:\/\//gi, '').replace(/\s+/g, ' ')}\n${repo.url}${source.branch ? `#branch=${encodeURIComponent(source.branch).replace(/%2F/gi, '/')}` : ''}`);
+        else if (!info || info.error) unchecked.push(item);
+        else noAddress.push(item);
+    }
+
+    const field = el('textarea', { cls: 'text_pole extcart-textarea', rows: '9', readonly: true, spellcheck: 'false', 'aria-label': '확장 주소 목록' });
+    field.value = lines.join('\n\n');
+    const copyLabel = el('span', { text: `${lines.length}개 복사` });
+    const body = [
+        el('div', { cls: 'extcart-hint', text: '복사해서 다른 실리태번의 「확장 설치」 칸에 그대로 붙여넣으면 돼요. 그쪽에 이미 있는 확장은 알아서 빠져요. 확장 설정은 옮겨지지 않아요.' }),
+        el('button', {
+            cls: `extcart-check${withDisabled ? ' extcart-on' : ''}`, type: 'button', role: 'checkbox', 'aria-checked': withDisabled ? 'true' : 'false',
+            onclick: () => showExport(!withDisabled),
+        }, [el('span', { cls: 'extcart-box', 'aria-hidden': 'true' }, withDisabled ? [el('i', { cls: 'fa-solid fa-check' })] : []), el('span', { text: '꺼진 확장도 넣기' })]),
+        field,
+        el('button', {
+            cls: 'extcart-btn extcart-wide extcart-primary', type: 'button', disabled: lines.length === 0,
+            onclick: async () => {
+                copyLabel.textContent = await copyText(field.value, field) ? '복사했어요' : '복사가 막혔어요. 위 글을 길게 눌러 직접 복사해 주세요';
+            },
+        }, [icon('fa-copy'), copyLabel]),
+    ];
+    if (unchecked.length > 0) {
+        const label = el('span', { text: `주소를 아직 모르는 확장 ${unchecked.length}개 확인하기` });
+        const button = el('button', {
+            cls: 'extcart-btn extcart-wide', type: 'button',
+            onclick: async () => {
+                button.disabled = true;
+                label.textContent = '주소 확인 중… 조금 걸릴 수 있어요';
+                while (state.checking) await new Promise(resolve => setTimeout(resolve, 300));
+                await checkVersions(true, unchecked.filter(item => !knownSource(item.name).url));
+                if (state.open && state.sheet === EXPORT_TITLE && button.isConnected) showExport(withDisabled);
+            },
+        }, [icon('fa-rotate'), label]);
+        body.push(button, el('div', { cls: 'extcart-hint', text: unchecked.map(item => item.title).join(', ') }));
+    }
+    if (noAddress.length > 0) {
+        body.push(el('div', { cls: 'extcart-result-list' }, [
+            el('div', { cls: 'extcart-result-head', text: `주소가 없어서 빠진 것 ${noAddress.length}개` }),
+            el('div', { text: noAddress.map(item => item.title).join(', ') }),
+            el('div', { cls: 'extcart-hint', text: 'git으로 받지 않은 확장이에요. 옮기려면 폴더를 직접 복사해야 해요.' }),
+        ]));
+    }
+    body.push(backToInstall());
+    openSheet(EXPORT_TITLE, body);
+}
+
+function showDeleted() {
+    const settings = getSettings();
+    const body = [el('div', { cls: 'extcart-hint', text: `장바구니에서 지운 확장의 주소를 최근 ${DELETED_MAX}개까지 기억해요. 폴더 안에 저장돼 있던 파일은 돌아오지 않아요.` })];
+    if (settings.deleted.length === 0) body.push(el('div', { cls: 'extcart-empty', text: '아직 지운 확장이 없어요.' }));
+    for (const entry of settings.deleted) {
+        const reason = installBlock(entry);
+        body.push(el('div', { cls: 'extcart-preset' }, [
+            el('div', { cls: 'extcart-info' }, [
+                el('b', { text: entry.title }),
+                el('div', { cls: 'extcart-hint', text: `${timeAgo(entry.at)} · ${entry.url}` }),
+                reason ? el('div', { cls: 'extcart-hint', text: reason }) : null,
+            ]),
+            el('button', {
+                cls: 'extcart-btn extcart-small', type: 'button', disabled: Boolean(reason), 'aria-label': `${entry.title} 다시 담기`,
+                onclick: () => {
+                    if (state.busy || installBlock(entry)) return;
+                    addInstall({ ...entry, global: entry.global && isAdmin() });
+                    renderAll();
+                    showDeleted();
+                },
+            }, [el('span', { text: '담기' })]),
+            el('button', {
+                cls: 'extcart-act', type: 'button', title: '기록 지우기', 'aria-label': `${entry.title} 기록 지우기`,
+                onclick: () => {
+                    forgetDeleted(entry.url);
+                    SillyTavern.getContext().saveSettingsDebounced();
+                    showDeleted();
+                },
+            }, [icon('fa-xmark')]),
+        ]));
+    }
+    body.push(backToInstall());
+    openSheet('최근 삭제한 확장', body);
+}
+
 function showResult(results) {
     const settings = getSettings();
     const okCount = (action) => results.filter(r => r.action === action && r.status !== 'fail').length;
@@ -1266,6 +1736,7 @@ function showResult(results) {
         for (const r of failed) {
             box.append(el('div', { cls: 'extcart-result-line' }, [
                 el('b', { text: `${r.item.title} (${ACTION_LABEL[r.action]})` }),
+                r.item.install ? el('div', { cls: 'extcart-hint', text: r.item.install.url }) : null,
                 el('div', { text: r.detail || '이유를 알 수 없어요' }),
             ]));
         }
@@ -1279,13 +1750,23 @@ function showResult(results) {
     if (fine.length > 0) {
         const box = el('div', { cls: 'extcart-result-list' }, [el('div', { cls: 'extcart-result-head', text: '된 것' })]);
         for (const r of fine) {
-            box.append(el('div', { cls: 'extcart-result-line', text: `${r.item.title} — ${ACTION_LABEL[r.action]}${r.detail ? ` (${r.detail})` : ''}` }));
+            box.append(el('div', { cls: 'extcart-result-line', text: `${r.title || r.item.title} — ${ACTION_LABEL[r.action]}${r.detail ? ` (${r.detail})` : ''}` }));
         }
         body.push(box);
     }
 
+    const missing = missingDependencies(results);
+    if (missing.length > 0) {
+        body.push(el('div', { cls: 'extcart-result-list extcart-result-fail' }, [
+            el('div', { cls: 'extcart-result-head', text: '필요한 확장이 없거나 꺼져 있어요' }),
+            ...missing.map(text => el('div', { text })),
+            el('div', { cls: 'extcart-hint', text: '이대로면 그 확장이 제대로 안 켜질 수 있어요.' }),
+        ]));
+    }
+
     const actions = el('div', { cls: 'extcart-sheet-actions' });
     let timer = null;
+    const failedInstalls = failed.filter(r => r.action === 'install').map(r => r.item.install);
     const closeButton = el('button', {
         cls: 'extcart-btn extcart-wide', type: 'button',
         onclick: () => {
@@ -1299,7 +1780,7 @@ function showResult(results) {
     if (changed) {
         const label = el('span', { text: '새로고침' });
         actions.append(el('button', { cls: 'extcart-btn extcart-wide extcart-primary', type: 'button', onclick: () => location.reload() }, [icon('fa-rotate-right'), label]));
-        if (settings.autoReload && failed.length === 0) {
+        if (settings.autoReload && failed.length === 0 && missing.length === 0) {
             let left = 3;
             label.textContent = `새로고침 (${left}초 뒤 자동)`;
             timer = setInterval(() => {
@@ -1314,6 +1795,17 @@ function showResult(results) {
         }
     } else {
         body.push(el('div', { cls: 'extcart-hint', text: '바뀐 것이 없어서 새로고침은 필요 없어요.' }));
+    }
+    if (failedInstalls.length > 0) {
+        actions.append(el('button', {
+            cls: 'extcart-btn extcart-wide', type: 'button',
+            onclick: () => {
+                for (const entry of failedInstalls) addInstall(entry);
+                closeButton.click();
+                state.filter = 'cart';
+                renderAll();
+            },
+        }, [icon('fa-cart-plus'), el('span', { text: `실패한 설치 ${failedInstalls.length}개 다시 담기` })]));
     }
     actions.append(closeButton);
     body.push(actions);
@@ -1385,7 +1877,7 @@ function addSlashCommand() {
                 openCart();
                 return '';
             },
-            helpString: '<div>확장 장바구니를 열어요. 확장을 골라 한 번에 업데이트·켜기·끄기·삭제할 수 있어요.</div>',
+            helpString: '<div>확장 장바구니를 열어요. 확장을 골라 한 번에 설치·업데이트·켜기·끄기·삭제할 수 있어요.</div>',
         }));
     } catch (error) {
         console.warn(LOG, 'Could not register /extcart', error);
