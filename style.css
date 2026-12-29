@@ -609,6 +609,74 @@ body.salty #extcart_root {
     white-space: nowrap !important;
 }
 
+/* ---- folders ---- */
+#extcart_root .extcart-folder {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 48px;
+    padding: 4px 12px 4px 0 !important;
+    border-bottom: 1px solid var(--xc-border);
+    background: var(--xc-soft);
+}
+
+#extcart_root .extcart-folder .extcart-folder-toggle {
+    appearance: none;
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 44px;
+    margin: 0 !important;
+    padding: 0 0 0 10px !important;
+    font: inherit;
+    text-align: left;
+    color: var(--xc-fg) !important;
+    background: transparent !important;
+    border: 0 !important;
+    cursor: pointer;
+}
+
+#extcart_root .extcart-folder .extcart-folder-toggle:focus-visible {
+    outline: 2px solid var(--xc-accent);
+    outline-offset: -2px;
+}
+
+#extcart_root .extcart-folder .extcart-folder-name {
+    min-width: 0;
+    font-weight: 700;
+    white-space: nowrap !important;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#extcart_root .extcart-folder .extcart-folder-count {
+    flex: none;
+    color: var(--xc-muted);
+    font-size: 13px;
+}
+
+#extcart_root .extcart-folder .extcart-tag {
+    flex: none;
+    padding: 0 6px !important;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    white-space: nowrap !important;
+}
+
+#extcart_root .extcart-folder .extcart-tag-up { background: var(--xc-ok); color: #fff; }
+#extcart_root .extcart-folder .extcart-tag-pick { background: var(--xc-accent); color: var(--xc-on-accent); }
+#extcart_root .extcart-meta .extcart-tag-folder { display: inline-flex; align-items: center; gap: 3px; }
+#extcart_root.extcart-busy .extcart-folder .extcart-act { pointer-events: none; opacity: 0.45; }
+
+/* Keeps the button in reach at the end of a long list */
+#extcart_root .extcart-sheet-stick {
+    position: sticky;
+    bottom: 0;
+}
+
 /* ---- phone: use the whole screen ---- */
 @media (max-width: 760px) {
     #extcart_root .extcart-panel {
