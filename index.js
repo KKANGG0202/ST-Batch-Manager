@@ -1144,18 +1144,20 @@ function createRoot() {
     });
 
     const tools = el('div', { cls: 'extcart-tools' }, [
-        search,
-        el('div', { cls: 'extcart-chips' }),
-        el('div', { cls: 'extcart-checks' }),
-        el('div', { cls: 'extcart-folder-chips' }),
-        el('div', { cls: 'extcart-bulk' }, [
-            el('button', { cls: 'extcart-btn', type: 'button', onclick: () => addUpdates(false) }, [icon('fa-circle-up'), el('span', { text: '업데이트 있는 것 담기' })]),
-            el('button', { cls: 'extcart-btn', type: 'button', onclick: () => addUpdates(true) }, [el('span', { text: '전체 업데이트 담기' })]),
+        el('div', { cls: 'extcart-line' }, [
+            search,
+            el('button', { cls: 'extcart-btn extcart-small extcart-recheck', type: 'button', onclick: () => recheck() }, [icon('fa-rotate'), el('span')]),
         ]),
-        el('div', { cls: 'extcart-status-row' }, [
+        el('div', { cls: 'extcart-chips' }),
+        el('div', { cls: 'extcart-line' }, [
+            el('div', { cls: 'extcart-checks' }),
+            el('button', { cls: 'extcart-btn extcart-small', type: 'button', title: '폴더 만들기 · 순서', 'aria-label': '폴더 만들기, 순서 바꾸기', onclick: () => openFolders() }, [icon('fa-folder-plus')]),
+        ]),
+        el('div', { cls: 'extcart-folder-chips' }),
+        el('div', { cls: 'extcart-line' }, [
             el('div', { cls: 'extcart-status' }),
-            el('button', { cls: 'extcart-btn extcart-small extcart-new-folder', type: 'button', title: '폴더 만들기 · 순서 · 색', onclick: () => openFolders() }, [icon('fa-folder'), el('span', { text: '폴더' })]),
-            el('button', { cls: 'extcart-btn extcart-small', type: 'button', title: '업데이트 지금 다시 확인', onclick: () => recheck() }, [icon('fa-rotate'), el('span', { cls: 'extcart-recheck', text: '다시 확인' })]),
+            el('button', { cls: 'extcart-btn extcart-small', type: 'button', title: '업데이트가 있는 확장을 모두 담아요', onclick: () => addUpdates(false) }, [icon('fa-circle-up'), el('span', { text: '업데이트 담기' })]),
+            el('button', { cls: 'extcart-btn extcart-small', type: 'button', title: '업데이트가 있는지와 상관없이 전부 업데이트로 담아요', onclick: () => addUpdates(true) }, [el('span', { text: '전부 담기' })]),
         ]),
     ]);
 
@@ -1270,9 +1272,9 @@ function renderChips() {
     const box = root.querySelector('.extcart-chips');
     const chips = [
         ['all', '전체', shown.length],
-        ['update', '업데이트 있음', shown.filter(hasUpdate).length],
+        ['update', '업데이트', shown.filter(hasUpdate).length],
         ['fav', '즐겨찾기', base.filter(item => isFav(item.name)).length],
-        ['cart', '담은 것', state.cart.size + state.installs.size],
+        ['cart', '담음', state.cart.size + state.installs.size],
     ];
     box.replaceChildren();
     for (const [key, label, count] of chips) {
@@ -1313,6 +1315,7 @@ function renderChips() {
 function renderFolderChips(base) {
     const box = root.querySelector('.extcart-folder-chips');
     const { folders } = getSettings();
+    const scrolled = box.scrollLeft;
     box.replaceChildren();
     box.hidden = folders.length === 0;
     if (box.hidden) return;
@@ -1341,21 +1344,22 @@ function renderFolderChips(base) {
     }
     if (only.size > 0) {
         box.append(el('button', {
-            cls: 'extcart-chip extcart-chip-alt', type: 'button',
+            cls: 'extcart-chip extcart-chip-all', type: 'button', title: '모두 보기', 'aria-label': '모두 보기',
             onclick: () => { state.onlyFolders = new Set(); redraw(); },
         }, [icon('fa-xmark'), el('span', { text: '모두 보기' })]));
     }
+    box.scrollLeft = scrolled;
 }
 
 function renderStatus() {
     if (!root) return;
     const box = root.querySelector('.extcart-status');
     if (state.checking) {
-        box.textContent = `업데이트 확인 중 ${state.checkDone}/${state.checkTotal}…`;
+        box.textContent = `확인 중 ${state.checkDone}/${state.checkTotal}…`;
         return;
     }
     const times = state.items.filter(item => item.thirdParty).map(item => state.versions[item.name]?.at).filter(Boolean);
-    box.textContent = times.length > 0 ? `마지막 업데이트 확인: ${timeAgo(Math.min(...times))}` : '아직 업데이트 확인을 안 했어요. 「다시 확인」을 눌러 주세요.';
+    box.textContent = times.length > 0 ? `${timeAgo(Math.min(...times))} 확인함` : '아직 확인 안 함';
 }
 
 /** While searching, on the favorites chip, or with folders picked, only the extensions on screen are checked. */
@@ -1372,12 +1376,16 @@ function recheck() {
 
 function renderRecheck() {
     const targets = recheckTargets();
-    root.querySelector('.extcart-recheck').textContent = targets ? `보이는 ${targets.length}개만 확인` : '다시 확인';
+    const button = root.querySelector('.extcart-recheck');
+    const label = targets ? `보이는 ${targets.length}개만 업데이트 확인` : '전체 업데이트 다시 확인';
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.querySelector('span').textContent = targets ? `${targets.length}개` : '전체';
 }
 
 function renderFoot() {
     const summary = cartSummary();
-    root.querySelector('.extcart-foot-text').textContent = summary || '확장 옆 단추를 눌러 할 일을 담아 주세요.';
+    root.querySelector('.extcart-foot-text').textContent = summary || '할 일을 담아 주세요.';
     root.querySelector('.extcart-apply').disabled = !summary;
     root.querySelector('.extcart-clear').hidden = state.cart.size + state.installs.size === 0;
 }

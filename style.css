@@ -8,6 +8,7 @@
     --xc-accent: var(--SmartThemeQuoteColor, #e18a24);
     --xc-on-accent: #fff;
     --xc-muted: var(--SmartThemeEmColor, #999);
+    --xc-solid: var(--xc-bg);
     --xc-soft: rgba(127, 127, 127, 0.14);
     --xc-danger: #d9534f;
     --xc-ok: #2fae6b;
@@ -86,7 +87,7 @@ body.salty #extcart_root {
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 10px 12px !important;
+    padding: 6px 12px !important;
     border-bottom: 1px solid var(--xc-border);
     flex: none;
 }
@@ -94,7 +95,7 @@ body.salty #extcart_root {
 #extcart_root .extcart-title {
     flex: 1 1 auto;
     min-width: 0;
-    font-size: 17px;
+    font-size: 16px;
     font-weight: 700;
 }
 
@@ -118,19 +119,19 @@ body.salty #extcart_root {
 }
 
 #extcart_root .extcart-btn {
-    min-height: 40px;
-    padding: 6px 12px !important;
+    min-height: 34px;
+    padding: 4px 10px !important;
 }
 
 #extcart_root .extcart-icononly {
-    width: 40px;
-    min-width: 40px;
+    width: 34px;
+    min-width: 34px;
     padding: 0 !important;
 }
 
 #extcart_root .extcart-wide {
     width: 100%;
-    min-height: 46px;
+    min-height: 42px;
     justify-content: flex-start;
     text-align: left;
 }
@@ -157,20 +158,22 @@ body.salty #extcart_root {
 #extcart_root .extcart-tools {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 10px 12px !important;
+    gap: 6px;
+    padding: 6px 12px !important;
     border-bottom: 1px solid var(--xc-border);
     flex: none;
 }
 
 #extcart_root .extcart-search {
     width: 100%;
-    min-height: 40px;
+    height: 36px;
+    min-height: 36px;
     margin: 0 !important;
+    padding: 4px 10px !important;
     font-size: 16px; /* 16px keeps mobile browsers from zooming in on focus */
 }
 
-#extcart_root :is(.extcart-chips, .extcart-checks, .extcart-bulk) {
+#extcart_root :is(.extcart-chips, .extcart-checks) {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
@@ -181,26 +184,17 @@ body.salty #extcart_root {
     white-space: nowrap !important;
 }
 
-/* The two "add to cart" buttons share one row and may wrap their text instead of scrolling sideways */
-#extcart_root .extcart-bulk .extcart-btn {
-    flex: 1 1 0;
-    min-width: 0;
-    padding: 6px 8px !important;
-    font-size: 13.5px;
-    line-height: 1.25;
-}
-
 /* Check boxes: enabled / disabled / built-in */
 #extcart_root .extcart-check {
     appearance: none;
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    min-height: 36px;
+    min-height: 32px;
     margin: 0 !important;
-    padding: 4px 10px 4px 6px !important;
+    padding: 2px 4px 2px 0 !important;
     font: inherit;
-    font-size: 14px;
+    font-size: 13px;
     color: var(--xc-muted) !important;
     background: transparent !important;
     border: 1px solid transparent !important;
@@ -215,11 +209,11 @@ body.salty #extcart_root {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 20px;
-    height: 20px;
+    width: 18px;
+    height: 18px;
     border: 2px solid var(--xc-muted);
     border-radius: 5px;
-    font-size: 12px;
+    font-size: 11px;
     line-height: 1;
 }
 
@@ -239,8 +233,9 @@ body.salty #extcart_root {
 }
 
 #extcart_root .extcart-chip {
-    min-height: 36px;
-    padding: 4px 12px !important;
+    min-height: 30px;
+    padding: 2px 10px !important;
+    font-size: 13px;
     border-radius: 999px !important;
 }
 
@@ -250,27 +245,30 @@ body.salty #extcart_root {
     color: var(--xc-on-accent) !important;
 }
 
-#extcart_root .extcart-chip-alt {
-    border-style: dashed !important;
-}
-
-#extcart_root .extcart-status-row {
+#extcart_root .extcart-line {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
+}
+
+#extcart_root .extcart-line .extcart-search,
+#extcart_root .extcart-line .extcart-checks {
+    flex: 1 1 auto;
+    min-width: 0;
 }
 
 #extcart_root .extcart-status {
     flex: 1 1 auto;
     min-width: 0;
-    font-size: 12.5px;
+    font-size: 12px;
+    line-height: 1.25;
     color: var(--xc-muted);
 }
 
 #extcart_root .extcart-small {
     flex: none;
-    min-height: 34px;
-    padding: 2px 10px !important;
+    min-height: 32px;
+    padding: 2px 9px !important;
     font-size: 13px;
     white-space: nowrap !important;
 }
@@ -331,8 +329,8 @@ body.salty #extcart_root {
     display: flex;
     align-items: center;
     gap: 8px;
-    min-height: 56px;
-    padding: 6px 12px !important;
+    min-height: 46px;
+    padding: 4px 12px !important;
     border-bottom: 1px solid var(--xc-border);
 }
 
@@ -411,8 +409,8 @@ body.salty #extcart_root {
 }
 
 #extcart_root .extcart-act {
-    width: 40px;
-    height: 40px;
+    width: 34px;
+    height: 34px;
     padding: 0 !important;
 }
 
@@ -445,7 +443,7 @@ body.salty #extcart_root {
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px)) !important;
+    padding: 6px 12px calc(6px + env(safe-area-inset-bottom, 0px)) !important;
     border-top: 1px solid var(--xc-border);
     flex: none;
 }
@@ -457,13 +455,13 @@ body.salty #extcart_root {
 }
 
 #extcart_root .extcart-clear {
-    min-height: 40px;
+    min-height: 36px;
 }
 
 #extcart_root .extcart-apply {
-    min-width: 96px;
-    min-height: 46px;
-    font-size: 16px;
+    min-width: 84px;
+    min-height: 38px;
+    font-size: 15px;
 }
 
 /* While applying: everything except the list scroll is locked */
@@ -614,8 +612,8 @@ body.salty #extcart_root {
     display: flex;
     align-items: center;
     gap: 8px;
-    min-height: 48px;
-    padding: 4px 12px 4px 0 !important;
+    min-height: 40px;
+    padding: 2px 12px 2px 0 !important;
     border-bottom: 1px solid var(--xc-border);
     background: var(--xc-soft);
 }
@@ -627,7 +625,7 @@ body.salty #extcart_root {
     display: flex;
     align-items: center;
     gap: 6px;
-    min-height: 44px;
+    min-height: 36px;
     margin: 0 !important;
     padding: 0 0 0 10px !important;
     font: inherit;
@@ -671,19 +669,22 @@ body.salty #extcart_root {
 #extcart_root .extcart-meta .extcart-tag-folder { display: inline-flex; align-items: center; gap: 3px; }
 #extcart_root.extcart-busy .extcart-folder .extcart-act { pointer-events: none; opacity: 0.45; }
 
-/* Folder chips: many folders scroll inside two and a half lines instead of pushing the list away */
+/* Folder chips wrap on wide screens; on phones they stay on one line that slides sideways (see the end) */
 #extcart_root .extcart-folder-chips {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
-    max-height: 98px;
-    overflow-y: auto;
-    overscroll-behavior: contain;
 }
 
 #extcart_root .extcart-chip-folder {
     max-width: 100%;
-    font-size: 13.5px;
+}
+
+/* "Show all" stays in reach while the line slides */
+#extcart_root .extcart-chip-all {
+    position: sticky;
+    right: 0;
+    background: linear-gradient(var(--xc-soft), var(--xc-soft)), var(--xc-solid) !important;
 }
 
 #extcart_root .extcart-chip-folder.extcart-colored:not(.extcart-on) .fa-folder { color: var(--xc-folder) !important; }
@@ -694,8 +695,8 @@ body.salty #extcart_root {
 }
 
 /* Folder color: stripe on the heading and its rows, tinted icon */
-#extcart_root .extcart-folder.extcart-colored { box-shadow: inset 5px 0 0 var(--xc-folder); }
-#extcart_root .extcart-row.extcart-colored:not(.extcart-row-update, .extcart-picked) { box-shadow: inset 5px 0 0 var(--xc-folder); }
+#extcart_root .extcart-folder.extcart-colored { box-shadow: inset 5px 0 0 var(--xc-folder) !important; }
+#extcart_root .extcart-row.extcart-colored:not(.extcart-row-update, .extcart-picked) { box-shadow: inset 5px 0 0 var(--xc-folder) !important; }
 #extcart_root .extcart-colored:is(.extcart-folder, .extcart-folder-line, .extcart-tag-folder) :is(.fa-folder, .fa-folder-open) { color: var(--xc-folder) !important; }
 
 #extcart_root .extcart-btn.extcart-colored .fa-palette { color: var(--xc-folder) !important; }
@@ -766,6 +767,25 @@ body.salty #extcart_root {
 
 /* ---- phone: use the whole screen ---- */
 @media (max-width: 760px) {
+    #extcart_root .extcart-folder-chips {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        overscroll-behavior-x: contain;
+        scrollbar-width: none;
+    }
+
+    #extcart_root .extcart-folder-chips::-webkit-scrollbar { display: none; }
+
+    /* Only the x on phones, so it does not cover the folder names */
+    #extcart_root .extcart-chip-all { padding: 2px 6px !important; }
+    #extcart_root .extcart-chip-all span { display: none; }
+
+    #extcart_root .extcart-chip-folder,
+    #extcart_root .extcart-chip-folder span {
+        max-width: none;
+        white-space: nowrap !important;
+    }
+
     #extcart_root .extcart-panel {
         width: 100vw;
         height: 100vh;
