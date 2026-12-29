@@ -152,24 +152,57 @@ function toggleFav(name) {
 // Folders only group rows inside the cart. Nothing on disk and nothing in SillyTavern's own menus changes.
 
 const FOLDER_NAME_MAX = 40;
-// Middle tones, readable on dark and light themes
-const FOLDER_COLORS = Object.freeze({
-    red: ['빨강', '#e05252'],
-    orange: ['주황', '#e08a2e'],
-    yellow: ['노랑', '#c9a227'],
-    green: ['초록', '#3fa66a'],
-    teal: ['청록', '#2a9d9d'],
-    blue: ['파랑', '#4a86d8'],
-    purple: ['보라', '#9468d0'],
-    pink: ['분홍', '#d8659a'],
+// Version 1.5.0 stored color names; they are still understood
+const OLD_FOLDER_COLORS = Object.freeze({
+    red: '#e05252', orange: '#e08a2e', yellow: '#c9a227', green: '#3fa66a',
+    teal: '#2a9d9d', blue: '#4a86d8', purple: '#9468d0', pink: '#d8659a',
 });
+
+/** "#rrggbb" of a folder, or '' when it has no color. */
+function folderColor(folder) {
+    const color = String(folder?.color || '');
+    if (/^#[0-9a-f]{6}$/i.test(color)) return color.toLowerCase();
+    return Object.hasOwn(OLD_FOLDER_COLORS, color) ? OLD_FOLDER_COLORS[color] : '';
+}
+
+function hexToRgb(hex) {
+    return [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16));
+}
+
+/** h: 0-360, s and v: 0-1 */
+function hsvToHex(h, s, v) {
+    const channel = (n) => {
+        const k = (n + h / 60) % 6;
+        return Math.round((v - v * s * Math.max(0, Math.min(k, 4 - k, 1))) * 255).toString(16).padStart(2, '0');
+    };
+    return `#${channel(5)}${channel(3)}${channel(1)}`;
+}
+
+function hexToHsv(hex) {
+    const [r, g, b] = hexToRgb(hex).map(value => value / 255);
+    const v = Math.max(r, g, b);
+    const range = v - Math.min(r, g, b);
+    let h = 0;
+    if (range > 0) {
+        if (v === r) h = ((g - b) / range) % 6;
+        else if (v === g) h = (b - r) / range + 2;
+        else h = (r - g) / range + 4;
+    }
+    return { h: (h * 60 + 360) % 360, s: v > 0 ? range / v : 0, v };
+}
 
 /** Gives an element the color of a folder (used by the style sheet as --xc-folder). */
 function paintFolder(node, folder) {
-    const color = folder && Object.hasOwn(FOLDER_COLORS, folder.color || '') ? FOLDER_COLORS[folder.color][1] : '';
+    const color = folderColor(folder);
+    node.classList.toggle('extcart-colored', Boolean(color));
     if (color) {
-        node.classList.add('extcart-colored');
+        const [r, g, b] = hexToRgb(color);
         node.style.setProperty('--xc-folder', color);
+        // Text on top of the color: black on light colors, white on dark ones
+        node.style.setProperty('--xc-on-folder', r * 0.299 + g * 0.587 + b * 0.114 > 160 ? '#111' : '#fff');
+    } else {
+        node.style.removeProperty('--xc-folder');
+        node.style.removeProperty('--xc-on-folder');
     }
     return node;
 }
@@ -1868,22 +1901,9 @@ function showFolder(id) {
 
     openSheet(folder.name, [
         el('div', { cls: 'extcart-hint', text: `확장 ${inside.length}개` }),
-        el('div', { cls: 'extcart-swatches', role: 'group', 'aria-label': '폴더 색' }, [['', ['색 없음', '']], ...Object.entries(FOLDER_COLORS)].map(([key, [label]]) => {
-            const on = (folder.color || '') === key;
-            return paintFolder(el('button', {
-                cls: `extcart-swatch${on ? ' extcart-on' : ''}`, type: 'button', title: label, 'aria-label': label, 'aria-pressed': on ? 'true' : 'false',
-                onclick: () => {
-                    if (key) folder.color = key;
-                    else delete folder.color;
-                    saveSettingsDebounced();
-                    renderChips();
-                    renderList();
-                    showFolder(id);
-                },
-            }, on ? [el('i', { cls: 'fa-solid fa-check', 'aria-hidden': 'true' })] : []), { color: key });
-        })),
         el('div', { cls: 'extcart-sheet-actions' }, [
             wideButton('fa-list-check', '확장 넣고 빼기', () => showFolderPicker(id)),
+            paintFolder(wideButton('fa-palette', '색 고르기', () => showFolderColor(id)), folder),
             wideButton('fa-rotate', '이 폴더만 업데이트 확인', () => { closeSheet(); void checkNow(checkable); }, checkable.length === 0),
             wideButton('fa-arrow-up', `업데이트 있는 것 담기 (${updates})`, () => pickFolder(id, 'update'), updates === 0),
             wideButton('fa-power-off', `모두 켜기 담기 (${toEnable})`, () => pickFolder(id, 'enable'), toEnable === 0),
@@ -1911,6 +1931,111 @@ function showFolder(id) {
                 renderChips();
                 renderList();
             }),
+        ]),
+    ]);
+}
+
+/** Color wheel: the angle is the hue, the distance from the middle is how strong the color is. */
+function showFolderColor(id) {
+    const folder = getSettings().folders.find(entry => entry.id === id);
+    if (!folder || state.busy) return;
+    const hsv = hexToHsv(folderColor(folder) || '#4a86d8');
+
+    const disc = el('div', { cls: 'extcart-wheel-disc' });
+    const handle = el('div', { cls: 'extcart-wheel-handle' });
+    const wheel = el('div', { cls: 'extcart-wheel', tabindex: '0', role: 'application', 'aria-label': '색상판. 왼쪽·오른쪽 화살표로 색, 위·아래 화살표로 진하기를 바꿔요' }, [disc, handle]);
+    const light = el('input', { cls: 'extcart-light', type: 'range', min: '10', max: '100', step: '1', 'aria-label': '밝기' });
+    const code = el('input', { cls: 'text_pole extcart-hex', type: 'text', maxlength: '7', spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off', 'aria-label': '색 코드' });
+    const sample = el('div', { cls: 'extcart-folder extcart-color-sample' }, [icon('fa-folder'), el('span', { cls: 'extcart-folder-name', text: folder.name })]);
+
+    const draw = (typing = false) => {
+        const color = folderColor(folder);
+        const angle = hsv.h * Math.PI / 180;
+        handle.style.left = `${50 + Math.sin(angle) * hsv.s * 50}%`;
+        handle.style.top = `${50 - Math.cos(angle) * hsv.s * 50}%`;
+        handle.style.backgroundColor = hsvToHex(hsv.h, hsv.s, hsv.v);
+        disc.style.filter = `brightness(${hsv.v})`;
+        light.value = String(Math.round(hsv.v * 100));
+        if (!typing) code.value = color;
+        paintFolder(sample, folder);
+    };
+    const save = () => {
+        SillyTavern.getContext().saveSettingsDebounced();
+        renderChips();
+        renderList();
+    };
+    const use = () => {
+        folder.color = hsvToHex(hsv.h, hsv.s, hsv.v);
+        draw();
+    };
+    const setHex = (hex, typing = false) => {
+        Object.assign(hsv, hexToHsv(hex));
+        folder.color = hex.toLowerCase();
+        draw(typing);
+        save();
+    };
+
+    const point = (event) => {
+        const box = wheel.getBoundingClientRect();
+        const x = (event.clientX - box.left) / box.width * 2 - 1;
+        const y = (event.clientY - box.top) / box.height * 2 - 1;
+        hsv.h = (Math.atan2(x, -y) * 180 / Math.PI + 360) % 360;
+        hsv.s = Math.min(1, Math.hypot(x, y));
+        use();
+    };
+    let dragging = false;
+    wheel.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0) return;
+        dragging = true;
+        try { wheel.setPointerCapture(event.pointerId); } catch { /* dragging still works inside the wheel */ }
+        point(event);
+    });
+    wheel.addEventListener('pointermove', (event) => { if (dragging) point(event); });
+    const stop = () => {
+        if (!dragging) return;
+        dragging = false;
+        save();
+    };
+    wheel.addEventListener('pointerup', stop);
+    wheel.addEventListener('pointercancel', stop);
+    wheel.addEventListener('keydown', (event) => {
+        const step = { ArrowLeft: [-5, 0], ArrowRight: [5, 0], ArrowUp: [0, 0.05], ArrowDown: [0, -0.05] }[event.key];
+        if (!step) return;
+        event.preventDefault();
+        event.stopPropagation(); // SillyTavern uses the arrow keys for swipes
+        hsv.h = (hsv.h + step[0] + 360) % 360;
+        hsv.s = Math.min(1, Math.max(0, hsv.s + step[1]));
+        use();
+        save();
+    });
+    light.addEventListener('input', () => { hsv.v = Number(light.value) / 100; use(); });
+    light.addEventListener('change', save);
+    code.addEventListener('input', () => {
+        const hex = `#${code.value.trim().replace(/^#/, '')}`;
+        if (/^#[0-9a-f]{6}$/i.test(hex)) setHex(hex, true);
+    });
+    code.addEventListener('change', () => draw());
+
+    draw();
+    openSheet(`${folder.name} — 색`, [
+        sample,
+        wheel,
+        el('label', { cls: 'extcart-setting extcart-light-row' }, [el('span', { text: '밝기' }), light]),
+        el('label', { cls: 'extcart-setting' }, [el('span', { text: '색 코드' }), code]),
+        el('div', { cls: 'extcart-sheet-actions' }, [
+            // Picks a color from anywhere on the screen; only desktop browsers offer this
+            typeof window.EyeDropper === 'function' ? wideButton('fa-eye-dropper', '화면에서 색 따오기', async () => {
+                try {
+                    const picked = await new window.EyeDropper().open();
+                    if (/^#[0-9a-f]{6}$/i.test(picked.sRGBHex) && code.isConnected) setHex(picked.sRGBHex);
+                } catch { /* cancelled */ }
+            }) : null,
+            wideButton('fa-eraser', '색 없애기', () => {
+                delete folder.color;
+                save();
+                showFolder(id);
+            }),
+            el('button', { cls: 'extcart-btn extcart-wide extcart-primary', type: 'button', onclick: () => closeSheet() }, [icon('fa-check'), el('span', { text: '완료' })]),
         ]),
     ]);
 }

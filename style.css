@@ -690,7 +690,7 @@ body.salty #extcart_root {
 #extcart_root .extcart-chip-folder.extcart-colored.extcart-on {
     background: var(--xc-folder) !important;
     border-color: var(--xc-folder) !important;
-    color: #fff !important;
+    color: var(--xc-on-folder, #fff) !important;
 }
 
 /* Folder color: stripe on the heading and its rows, tinted icon */
@@ -698,31 +698,65 @@ body.salty #extcart_root {
 #extcart_root .extcart-row.extcart-colored:not(.extcart-row-update, .extcart-picked) { box-shadow: inset 5px 0 0 var(--xc-folder); }
 #extcart_root .extcart-colored:is(.extcart-folder, .extcart-folder-line, .extcart-tag-folder) :is(.fa-folder, .fa-folder-open) { color: var(--xc-folder) !important; }
 
-#extcart_root .extcart-swatches {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
+#extcart_root .extcart-btn.extcart-colored .fa-palette { color: var(--xc-folder) !important; }
+
+/* Color wheel: hue around the circle, white in the middle */
+#extcart_root .extcart-wheel {
+    position: relative;
+    flex: none;
+    align-self: center;
+    width: min(240px, 64vw, 36vh);
+    aspect-ratio: 1;
+    margin: 12px;
+    border-radius: 50%;
+    cursor: crosshair;
+    touch-action: none; /* a drag moves the picker instead of scrolling the sheet */
+    user-select: none;
+    -webkit-user-select: none;
 }
 
-#extcart_root .extcart-swatch {
-    appearance: none;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 36px;
-    height: 36px;
+#extcart_root .extcart-wheel-disc {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: radial-gradient(closest-side, #fff, transparent), conic-gradient(#f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
+}
+
+#extcart_root .extcart-wheel-handle {
+    position: absolute;
+    width: 28px;
+    height: 28px;
+    transform: translate(-50%, -50%);
+    border: 3px solid #fff;
+    border-radius: 50%;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 2px 6px rgba(0, 0, 0, 0.5);
+    pointer-events: none;
+}
+
+#extcart_root .extcart-wheel:focus-visible { outline: 2px solid var(--xc-accent); outline-offset: 4px; }
+
+#extcart_root .extcart-light-row .extcart-light {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 32px;
     margin: 0 !important;
-    padding: 0 !important;
-    color: var(--xc-fg) !important;
-    background: var(--xc-soft) !important;
-    border: 2px solid var(--xc-border) !important;
-    border-radius: 50% !important;
-    cursor: pointer;
 }
 
-#extcart_root .extcart-swatch.extcart-colored { background: var(--xc-folder) !important; color: #fff !important; }
-#extcart_root .extcart-swatch.extcart-on { border-color: var(--xc-fg) !important; }
-#extcart_root .extcart-swatch:focus-visible { outline: 2px solid var(--xc-accent); outline-offset: 2px; }
+#extcart_root .extcart-setting.extcart-light-row span { flex: none; }
+
+#extcart_root .extcart-hex {
+    flex: none;
+    width: 110px;
+    min-height: 40px;
+    margin: 0 !important;
+    font-size: 16px;
+    text-align: center;
+}
+
+#extcart_root .extcart-color-sample {
+    padding: 4px 12px !important;
+    border-bottom: 0;
+}
 
 /* Keeps the button in reach at the end of a long list */
 #extcart_root .extcart-sheet-stick {
