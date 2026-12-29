@@ -671,6 +671,59 @@ body.salty #extcart_root {
 #extcart_root .extcart-meta .extcart-tag-folder { display: inline-flex; align-items: center; gap: 3px; }
 #extcart_root.extcart-busy .extcart-folder .extcart-act { pointer-events: none; opacity: 0.45; }
 
+/* Folder chips: many folders scroll inside two and a half lines instead of pushing the list away */
+#extcart_root .extcart-folder-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    max-height: 98px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+#extcart_root .extcart-chip-folder {
+    max-width: 100%;
+    font-size: 13.5px;
+}
+
+#extcart_root .extcart-chip-folder.extcart-colored:not(.extcart-on) .fa-folder { color: var(--xc-folder) !important; }
+#extcart_root .extcart-chip-folder.extcart-colored.extcart-on {
+    background: var(--xc-folder) !important;
+    border-color: var(--xc-folder) !important;
+    color: #fff !important;
+}
+
+/* Folder color: stripe on the heading and its rows, tinted icon */
+#extcart_root .extcart-folder.extcart-colored { box-shadow: inset 5px 0 0 var(--xc-folder); }
+#extcart_root .extcart-row.extcart-colored:not(.extcart-row-update, .extcart-picked) { box-shadow: inset 5px 0 0 var(--xc-folder); }
+#extcart_root .extcart-colored:is(.extcart-folder, .extcart-folder-line, .extcart-tag-folder) :is(.fa-folder, .fa-folder-open) { color: var(--xc-folder) !important; }
+
+#extcart_root .extcart-swatches {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+#extcart_root .extcart-swatch {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    margin: 0 !important;
+    padding: 0 !important;
+    color: var(--xc-fg) !important;
+    background: var(--xc-soft) !important;
+    border: 2px solid var(--xc-border) !important;
+    border-radius: 50% !important;
+    cursor: pointer;
+}
+
+#extcart_root .extcart-swatch.extcart-colored { background: var(--xc-folder) !important; color: #fff !important; }
+#extcart_root .extcart-swatch.extcart-on { border-color: var(--xc-fg) !important; }
+#extcart_root .extcart-swatch:focus-visible { outline: 2px solid var(--xc-accent); outline-offset: 2px; }
+
 /* Keeps the button in reach at the end of a long list */
 #extcart_root .extcart-sheet-stick {
     position: sticky;

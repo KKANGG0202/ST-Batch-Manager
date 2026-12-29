@@ -65,7 +65,7 @@ const defaultSettings = Object.freeze({
     autoCheck: true,   // check for updates in the background when the cart opens
     notes: {},         // the user's own memo per extension: { extension name: text }
     favorites: [],     // extension names the user starred
-    folders: [],       // the user's folders in display order: [{ id, name, closed }]
+    folders: [],       // the user's folders in display order: [{ id, name, closed, color }]
     folderOf: {},      // which folder an extension is in: { extension name: folder id }
     looseClosed: false, // whether the "no folder" group is folded
     deleted: [],       // recently deleted: [{ title, folder, url, branch, global, at }], newest first
@@ -93,6 +93,7 @@ const state = {
     showOn: true,         // show enabled extensions
     showOff: true,        // show disabled extensions
     showSystem: false,
+    onlyFolders: new Set(), // ids of the folders to look at ('' = no folder); empty: everything is shown
     search: '',
     needsReload: false,
     sheet: '',            // title of the open sheet, '' when none is open
@@ -151,6 +152,27 @@ function toggleFav(name) {
 // Folders only group rows inside the cart. Nothing on disk and nothing in SillyTavern's own menus changes.
 
 const FOLDER_NAME_MAX = 40;
+// Middle tones, readable on dark and light themes
+const FOLDER_COLORS = Object.freeze({
+    red: ['빨강', '#e05252'],
+    orange: ['주황', '#e08a2e'],
+    yellow: ['노랑', '#c9a227'],
+    green: ['초록', '#3fa66a'],
+    teal: ['청록', '#2a9d9d'],
+    blue: ['파랑', '#4a86d8'],
+    purple: ['보라', '#9468d0'],
+    pink: ['분홍', '#d8659a'],
+});
+
+/** Gives an element the color of a folder (used by the style sheet as --xc-folder). */
+function paintFolder(node, folder) {
+    const color = folder && Object.hasOwn(FOLDER_COLORS, folder.color || '') ? FOLDER_COLORS[folder.color][1] : '';
+    if (color) {
+        node.classList.add('extcart-colored');
+        node.style.setProperty('--xc-folder', color);
+    }
+    return node;
+}
 
 function getFolder(name) {
     const settings = getSettings();
@@ -245,12 +267,13 @@ function loadView() {
         if (saved.filter === 'off') state.showOn = false;
         if (!state.showOn && !state.showOff) state.showOn = state.showOff = true;
         state.showSystem = Boolean(saved.showSystem);
+        state.onlyFolders = new Set(Array.isArray(saved.onlyFolders) ? saved.onlyFolders.map(String) : []);
     } catch { /* keep defaults */ }
 }
 
 function saveView() {
     try {
-        localStorage.setItem(VIEW_KEY, JSON.stringify({ filter: state.filter, showOn: state.showOn, showOff: state.showOff, showSystem: state.showSystem }));
+        localStorage.setItem(VIEW_KEY, JSON.stringify({ filter: state.filter, showOn: state.showOn, showOff: state.showOff, showSystem: state.showSystem, onlyFolders: [...state.onlyFolders] }));
     } catch { /* not important */ }
 }
 
@@ -328,7 +351,16 @@ function whyNot(item, action) {
     return '';
 }
 
+/** The folders picked for viewing, without ids of folders that no longer exist. Empty: no limit. */
+function pickedFolders() {
+    const { folders } = getSettings();
+    if (folders.length === 0) return new Set();
+    return new Set([...state.onlyFolders].filter(id => id === '' || folders.some(folder => folder.id === id)));
+}
+
 function matchesState(item) {
+    const only = pickedFolders();
+    if (only.size > 0 && !only.has(getFolder(item.name)?.id || '')) return false;
     return item.disabled ? state.showOff : state.showOn;
 }
 
@@ -1081,12 +1113,14 @@ function createRoot() {
         search,
         el('div', { cls: 'extcart-chips' }),
         el('div', { cls: 'extcart-checks' }),
+        el('div', { cls: 'extcart-folder-chips' }),
         el('div', { cls: 'extcart-bulk' }, [
             el('button', { cls: 'extcart-btn', type: 'button', onclick: () => addUpdates(false) }, [icon('fa-circle-up'), el('span', { text: '업데이트 있는 것 담기' })]),
             el('button', { cls: 'extcart-btn', type: 'button', onclick: () => addUpdates(true) }, [el('span', { text: '전체 업데이트 담기' })]),
         ]),
         el('div', { cls: 'extcart-status-row' }, [
             el('div', { cls: 'extcart-status' }),
+            el('button', { cls: 'extcart-btn extcart-small extcart-new-folder', type: 'button', title: '폴더 만들기 · 순서 · 색', onclick: () => openFolders() }, [icon('fa-folder'), el('span', { text: '폴더' })]),
             el('button', { cls: 'extcart-btn extcart-small', type: 'button', title: '업데이트 지금 다시 확인', onclick: () => recheck() }, [icon('fa-rotate'), el('span', { cls: 'extcart-recheck', text: '다시 확인' })]),
         ]),
     ]);
@@ -1217,6 +1251,8 @@ function renderChips() {
         }));
     }
 
+    renderFolderChips(base);
+
     // Check boxes that combine with the chips above (for example: "has update" + only enabled ones)
     const checks = root.querySelector('.extcart-checks');
     const check = (label, checked, onToggle) => el('button', {
@@ -1236,12 +1272,45 @@ function renderChips() {
             if (!state.showOn && !state.showOff) state.showOn = true;
         }),
         check('기본 내장', state.showSystem, () => { state.showSystem = !state.showSystem; }),
-        el('button', { cls: 'extcart-btn extcart-small extcart-new-folder', type: 'button', title: '새 폴더 만들기', onclick: async () => {
-            if (state.busy) return;
-            const created = await createFolder();
-            if (created) showFolderPicker(created.id);
-        } }, [icon('fa-folder-plus'), el('span', { text: '폴더' })]),
     );
+}
+
+/** One chip per folder: tap to look at that folder only, tap more to add them, tap again to take it off. */
+function renderFolderChips(base) {
+    const box = root.querySelector('.extcart-folder-chips');
+    const { folders } = getSettings();
+    box.replaceChildren();
+    box.hidden = folders.length === 0;
+    if (box.hidden) return;
+    const only = pickedFolders();
+    const shown = base.filter(item => item.disabled ? state.showOff : state.showOn);
+    const redraw = () => { saveView(); renderChips(); renderList(); };
+    for (const folder of [...folders, null]) {
+        const id = folder ? folder.id : '';
+        const on = only.has(id);
+        const count = shown.filter(item => (getFolder(item.name)?.id || '') === id).length;
+        box.append(paintFolder(el('button', {
+            cls: `extcart-chip extcart-chip-folder${on ? ' extcart-on' : ''}`, type: 'button', 'aria-pressed': on ? 'true' : 'false',
+            onclick: () => {
+                state.onlyFolders = only;
+                if (on) only.delete(id);
+                else {
+                    only.add(id);
+                    // Picking a folder means looking into it, so unfold it
+                    if (folder) folder.closed = false;
+                    else getSettings().looseClosed = false;
+                    SillyTavern.getContext().saveSettingsDebounced();
+                }
+                redraw();
+            },
+        }, [folder ? icon('fa-folder') : null, el('span', { text: `${folder ? folder.name : '폴더 없음'} ${count}` })]), folder));
+    }
+    if (only.size > 0) {
+        box.append(el('button', {
+            cls: 'extcart-chip extcart-chip-alt', type: 'button',
+            onclick: () => { state.onlyFolders = new Set(); redraw(); },
+        }, [icon('fa-xmark'), el('span', { text: '모두 보기' })]));
+    }
 }
 
 function renderStatus() {
@@ -1255,9 +1324,9 @@ function renderStatus() {
     box.textContent = times.length > 0 ? `마지막 업데이트 확인: ${timeAgo(Math.min(...times))}` : '아직 업데이트 확인을 안 했어요. 「다시 확인」을 눌러 주세요.';
 }
 
-/** While searching, or on the favorites chip, only the extensions on screen are checked. */
+/** While searching, on the favorites chip, or with folders picked, only the extensions on screen are checked. */
 function recheckTargets() {
-    if (!state.search.trim() && state.filter !== 'fav') return null;
+    if (!state.search.trim() && state.filter !== 'fav' && pickedFolders().size === 0) return null;
     return visibleItems().filter(item => item.thirdParty);
 }
 
@@ -1290,7 +1359,7 @@ function renderList() {
         ? [...state.installs.values()].filter(entry => !query || entry.title.toLowerCase().includes(query) || entry.url.toLowerCase().includes(query))
         : [];
     for (const entry of installs) list.append(buildInstallRow(entry));
-    if (items.length === 0 && installs.length === 0) {
+    if (items.length === 0 && installs.length === 0 && !isGrouped()) {
         list.append(el('div', { cls: 'extcart-empty', text: '여기에 해당하는 확장이 없어요.' }));
         return;
     }
@@ -1299,10 +1368,12 @@ function renderList() {
         return;
     }
     const settings = getSettings();
+    const only = pickedFolders();
     for (const folder of settings.folders) {
+        if (only.size > 0 && !only.has(folder.id)) continue;
         const inside = items.filter(item => getFolder(item.name)?.id === folder.id);
         list.append(buildFolderHead(folder, inside));
-        if (!folder.closed) for (const item of inside) list.append(buildRow(item));
+        if (!folder.closed) for (const item of inside) list.append(paintFolder(buildRow(item), folder));
     }
     const loose = items.filter(item => !getFolder(item.name));
     if (loose.length > 0) {
@@ -1345,7 +1416,7 @@ function buildFolderHead(folder, inside) {
         folder ? el('button', { cls: 'extcart-act', type: 'button', title: '폴더 메뉴', 'aria-label': `${folder.name} 폴더 메뉴`, onclick: () => showFolder(folder.id) }, [icon('fa-ellipsis')]) : null,
     ]);
     head.dataset.folder = folder ? folder.id : '';
-    return head;
+    return paintFolder(head, folder);
 }
 
 /** Redraws only the headings, so their numbers follow the rows. */
@@ -1369,7 +1440,7 @@ function updateRow(name) {
         return;
     }
     const item = findItem(name);
-    if (old && item) old.replaceWith(buildRow(item));
+    if (old && item) old.replaceWith(isGrouped() ? paintFolder(buildRow(item), getFolder(name)) : buildRow(item));
     renderFolderHeads();
 }
 
@@ -1433,7 +1504,7 @@ function buildRow(item) {
     if (info && info.noGit && item.thirdParty) meta.append(el('span', { cls: 'extcart-tag', text: 'git 아님' }));
     if (info && info.error) meta.append(el('span', { cls: 'extcart-tag extcart-tag-fail', text: '확인 실패' }));
     const folder = isGrouped() ? null : getFolder(item.name);
-    if (folder) meta.append(el('span', { cls: 'extcart-tag extcart-tag-folder' }, [icon('fa-folder'), el('span', { text: folder.name })]));
+    if (folder) meta.append(paintFolder(el('span', { cls: 'extcart-tag extcart-tag-folder' }, [icon('fa-folder'), el('span', { text: folder.name })]), folder));
     if (item.type === 'global') meta.append(el('span', { cls: 'extcart-tag', text: '전역' }));
     if (!item.thirdParty) meta.append(el('span', { cls: 'extcart-tag', text: '내장' }));
     if (item.isSelf) meta.append(el('span', { cls: 'extcart-tag', text: '이 확장' }));
@@ -1706,6 +1777,7 @@ async function createFolder() {
     if (!name) return null;
     const folder = { id: `f${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, name, closed: false };
     getSettings().folders.push(folder);
+    if (state.onlyFolders.size > 0) state.onlyFolders.add(folder.id); // or the new folder would be hidden
     SillyTavern.getContext().saveSettingsDebounced();
     // Folders are visible on the "all" chip, so go there
     state.filter = 'all';
@@ -1713,6 +1785,51 @@ async function createFolder() {
     renderChips();
     renderList();
     return folder;
+}
+
+/** The "folder" button: the first folder is made right away, later it opens the list of folders. */
+async function openFolders() {
+    if (state.busy) return;
+    if (getSettings().folders.length > 0) {
+        showFolders();
+        return;
+    }
+    const created = await createFolder();
+    if (created) showFolderPicker(created.id);
+}
+
+/** All folders on one screen: order, color dot, and the way into each folder's menu. */
+function showFolders() {
+    const { folders } = getSettings();
+    const move = (index, step) => {
+        const [folder] = folders.splice(index, 1);
+        folders.splice(index + step, 0, folder);
+        SillyTavern.getContext().saveSettingsDebounced();
+        renderChips();
+        renderList();
+        const top = root.querySelector('.extcart-sheet-body').scrollTop;
+        showFolders();
+        root.querySelector('.extcart-sheet-body').scrollTop = top;
+        // Keep the keyboard on the folder that was moved
+        const row = root.querySelectorAll('.extcart-folder-line')[index + step];
+        [...row.querySelectorAll('.extcart-act:not(:disabled)')][step < 0 || row.querySelectorAll('.extcart-act:disabled').length > 0 ? 0 : 1]?.focus({ preventScroll: true });
+    };
+    const lines = folders.map((folder, index) => paintFolder(el('div', { cls: 'extcart-preset extcart-folder-line' }, [
+        icon('fa-folder'),
+        el('div', { cls: 'extcart-info' }, [el('b', { text: folder.name }), el('span', { cls: 'extcart-hint', text: ` ${folderItems(folder.id).length}` })]),
+        el('button', { cls: 'extcart-act', type: 'button', title: '위로', 'aria-label': `${folder.name} 위로`, disabled: index === 0, onclick: () => move(index, -1) }, [icon('fa-chevron-up')]),
+        el('button', { cls: 'extcart-act', type: 'button', title: '아래로', 'aria-label': `${folder.name} 아래로`, disabled: index === folders.length - 1, onclick: () => move(index, 1) }, [icon('fa-chevron-down')]),
+        el('button', { cls: 'extcart-act', type: 'button', title: '색 · 이름 · 그 밖의 일', 'aria-label': `${folder.name} 폴더 메뉴`, onclick: () => showFolder(folder.id) }, [icon('fa-ellipsis')]),
+    ]), folder));
+    openSheet('폴더', [
+        ...lines,
+        el('div', { cls: 'extcart-sheet-actions' }, [
+            wideButton('fa-folder-plus', '새 폴더 만들기', async () => {
+                const created = await createFolder();
+                if (created && state.open) showFolderPicker(created.id);
+            }),
+        ]),
+    ]);
 }
 
 function wideButton(iconName, text, onclick, disabled = false) {
@@ -1740,25 +1857,31 @@ function pickFolder(id, action) {
 function showFolder(id) {
     if (state.busy) return;
     const settings = getSettings();
-    const index = settings.folders.findIndex(folder => folder.id === id);
-    if (index < 0) return;
-    const folder = settings.folders[index];
+    const folder = settings.folders.find(entry => entry.id === id);
+    if (!folder) return;
     const inside = folderItems(id);
     const updates = inside.filter(item => can(item, 'update') && hasUpdate(item)).length;
     const toEnable = inside.filter(item => can(item, 'enable')).length;
     const toDisable = inside.filter(item => can(item, 'disable')).length;
     const checkable = inside.filter(item => item.thirdParty);
     const { saveSettingsDebounced } = SillyTavern.getContext();
-    const move = (step) => {
-        settings.folders.splice(index, 1);
-        settings.folders.splice(index + step, 0, folder);
-        saveSettingsDebounced();
-        renderList();
-        showFolder(id);
-    };
 
     openSheet(folder.name, [
         el('div', { cls: 'extcart-hint', text: `확장 ${inside.length}개` }),
+        el('div', { cls: 'extcart-swatches', role: 'group', 'aria-label': '폴더 색' }, [['', ['색 없음', '']], ...Object.entries(FOLDER_COLORS)].map(([key, [label]]) => {
+            const on = (folder.color || '') === key;
+            return paintFolder(el('button', {
+                cls: `extcart-swatch${on ? ' extcart-on' : ''}`, type: 'button', title: label, 'aria-label': label, 'aria-pressed': on ? 'true' : 'false',
+                onclick: () => {
+                    if (key) folder.color = key;
+                    else delete folder.color;
+                    saveSettingsDebounced();
+                    renderChips();
+                    renderList();
+                    showFolder(id);
+                },
+            }, on ? [el('i', { cls: 'fa-solid fa-check', 'aria-hidden': 'true' })] : []), { color: key });
+        })),
         el('div', { cls: 'extcart-sheet-actions' }, [
             wideButton('fa-list-check', '확장 넣고 빼기', () => showFolderPicker(id)),
             wideButton('fa-rotate', '이 폴더만 업데이트 확인', () => { closeSheet(); void checkNow(checkable); }, checkable.length === 0),
@@ -1770,13 +1893,11 @@ function showFolder(id) {
                 if (!name) return;
                 folder.name = name;
                 saveSettingsDebounced();
+                renderChips();
                 renderList();
                 if (state.open) showFolder(id);
             }),
-            el('div', { cls: 'extcart-bulk' }, [
-                el('button', { cls: 'extcart-btn', type: 'button', disabled: index === 0, onclick: () => move(-1) }, [icon('fa-chevron-up'), el('span', { text: '위로' })]),
-                el('button', { cls: 'extcart-btn', type: 'button', disabled: index === settings.folders.length - 1, onclick: () => move(1) }, [icon('fa-chevron-down'), el('span', { text: '아래로' })]),
-            ]),
+            wideButton('fa-arrow-down-up-across-line', '폴더 순서 바꾸기', () => showFolders(), settings.folders.length < 2),
             wideButton('fa-folder-minus', '폴더 없애기 (확장은 안 지워져요)', async () => {
                 const { Popup, POPUP_RESULT } = SillyTavern.getContext();
                 const result = await Popup.show.confirm('폴더를 없앨까요?', `「${esc(folder.name)}」 폴더만 없어져요. 안에 있던 확장 ${inside.length}개는 지워지지 않고 「폴더 없음」으로 가요.`);
@@ -1787,6 +1908,7 @@ function showFolder(id) {
                 }
                 saveSettingsDebounced();
                 closeSheet();
+                renderChips();
                 renderList();
             }),
         ]),
@@ -1817,6 +1939,7 @@ function showFolderPicker(id) {
                 button.replaceWith(fresh);
                 fresh.focus({ preventScroll: true });
                 count();
+                renderChips();
                 renderList();
             },
         }, [
@@ -1854,6 +1977,7 @@ function showMoveTo(name) {
     const now = getFolder(name);
     const go = (id) => {
         setFolder(name, id);
+        renderChips();
         renderList();
         showDetails(name);
     };
