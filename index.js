@@ -80,6 +80,7 @@ const state = {
     items: [],
     cart: new Map(),      // extension name -> action
     installs: new Map(),  // folder name in lower case -> { url, branch, folder, title, global } waiting to be installed
+    installGlobal: false, // "install for all users" in the install sheet; off again after each use
     installText: '',      // what was typed in the install sheet, kept when the sheet is closed by accident
     installedNow: new Set(), // folders installed during this page session (ST lists them only after a reload)
     progress: new Map(),  // extension name -> 'run' | 'ok' | 'fail'
@@ -374,7 +375,7 @@ function can(item, action) {
 function whyNot(item, action) {
     const info = state.versions[item.name];
     if (!item.thirdParty && action !== 'enable' && action !== 'disable') return '기본 내장 확장은 켜고 끄기만 돼요';
-    if (item.thirdParty && !item.canManage) return '전역 확장은 관리자만 바꿀 수 있어요';
+    if (item.thirdParty && !item.canManage) return '글로벌 확장은 관리자만 바꿀 수 있어요';
     if ((action === 'force' || action === 'rollback') && !state.plugin) return '서버 플러그인이 있을 때만 쓸 수 있어요';
     if (action === 'rollback') return '되돌아갈 이전 버전 기록이 없어요';
     if ((action === 'update' || action === 'force') && info && info.noGit) return 'git으로 받은 확장이 아니라서 업데이트할 수 없어요';
@@ -1004,7 +1005,7 @@ async function confirmApply(entries) {
     const { Popup, POPUP_RESULT } = SillyTavern.getContext();
     const parts = [];
     if (installs.length > 0) {
-        const lines = installs.map(entry => esc(`${entry.url}${entry.branch ? ` (브랜치 ${entry.branch})` : ''}`));
+        const lines = installs.map(entry => esc(`${entry.url}${entry.branch ? ` (브랜치 ${entry.branch})` : ''}${entry.global ? ' (글로벌)' : ''}`));
         parts.push(`<p style="text-align:left;overflow-wrap:anywhere"><b>${ACTION_LABEL.install} ${installs.length}개</b><br>${lines.join('<br>')}</p>`);
         parts.push('<p style="text-align:left">확장은 채팅·설정·API 키에 접근할 수 있어요. 믿을 수 있는 곳에서 만든 것만 설치하세요.</p>');
     }
@@ -1506,6 +1507,7 @@ function buildInstallRow(entry) {
             el('div', { cls: 'extcart-meta' }, [
                 progress ? progressTag(progress) : el('span', { cls: 'extcart-tag extcart-tag-pick', text: `담음: ${ACTION_LABEL.install}` }),
                 entry.branch ? el('span', { cls: 'extcart-tag', text: `브랜치 ${entry.branch}` }) : null,
+                entry.global ? el('span', { cls: 'extcart-tag', text: '글로벌' }) : null,
             ]),
             el('div', { cls: 'extcart-note', text: entry.url, title: entry.url }),
         ]),
@@ -1538,7 +1540,7 @@ function buildRow(item) {
     if (info && info.error) meta.append(el('span', { cls: 'extcart-tag extcart-tag-fail', text: '확인 실패' }));
     const folder = isGrouped() ? null : getFolder(item.name);
     if (folder) meta.append(paintFolder(el('span', { cls: 'extcart-tag extcart-tag-folder' }, [icon('fa-folder'), el('span', { text: folder.name })]), folder));
-    if (item.type === 'global') meta.append(el('span', { cls: 'extcart-tag', text: '전역' }));
+    if (item.type === 'global') meta.append(el('span', { cls: 'extcart-tag', text: '글로벌' }));
     if (!item.thirdParty) meta.append(el('span', { cls: 'extcart-tag', text: '내장' }));
     if (item.isSelf) meta.append(el('span', { cls: 'extcart-tag', text: '이 확장' }));
     if (progress) meta.append(progressTag(progress));
@@ -2181,17 +2183,27 @@ function showInstall() {
         clearTimeout(timer);
         const repos = chosen();
         if (repos.length === 0) { draw(); return; }
-        for (const repo of repos) addInstall(repo);
+        for (const repo of repos) addInstall({ ...repo, global: state.installGlobal && isAdmin() });
+        state.installGlobal = false;
         state.installText = '';
         closeSheet();
         state.filter = 'cart';
         renderAll();
     });
 
+    // Only an admin may install for everyone (the server enforces this too)
+    const globalBox = el('input', { type: 'checkbox', id: 'extcart_install_global' });
+    globalBox.checked = state.installGlobal;
+    globalBox.addEventListener('change', () => { state.installGlobal = globalBox.checked; });
+
     openSheet('확장 설치', [
         el('div', { cls: 'extcart-hint', text: '주소를 한꺼번에 붙여넣으세요. 줄바꿈·띄어쓰기·쉼표 아무거로나 나눠도 되고, 다른 글이 섞여 있어도 주소만 찾아요.' }),
         input,
         preview,
+        isAdmin() ? el('label', { cls: 'extcart-setting', for: 'extcart_install_global' }, [globalBox, el('span', {}, [
+            '모든 계정에 설치 (글로벌)',
+            el('span', { cls: 'extcart-hint extcart-block', text: '끄면 내 계정에만 설치해요. 혼자 쓰면 꺼 두면 돼요.' }),
+        ])]) : null,
         addButton,
         el('div', { cls: 'extcart-sheet-actions' }, [
             el('button', { cls: 'extcart-btn extcart-wide', type: 'button', onclick: () => showExport() }, [icon('fa-file-export'), el('span', { text: '설치된 확장 목록 내보내기' })]),
