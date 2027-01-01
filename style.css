@@ -607,6 +607,12 @@ body.salty #extcart_root {
     white-space: nowrap !important;
 }
 
+/* Another order than the default one is in use */
+#extcart_root .extcart-sort.extcart-on {
+    background: var(--xc-accent) !important;
+    color: var(--xc-on-accent) !important;
+}
+
 /* ---- folders ---- */
 #extcart_root .extcart-folder {
     display: flex;

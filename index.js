@@ -67,6 +67,10 @@ const defaultSettings = Object.freeze({
     favorites: [],     // extension names the user starred
     folders: [],       // the user's folders in display order: [{ id, name, closed, color }]
     folderOf: {},      // which folder an extension is in: { extension name: folder id }
+    sort: 'default',   // order of the list, a key of SORTS
+    groupDefault: true, // group by folder while the default order is used
+    groupSorted: false, // the same for every other order, where one continuous list is easier to follow
+    addedAt: {},       // when each extension was received: { extension name: time }
     looseClosed: false, // whether the "no folder" group is folded
     deleted: [],       // recently deleted: [{ title, folder, url, branch, global, at }], newest first
 });
@@ -87,6 +91,7 @@ const state = {
     removed: new Set(),   // deleted during this page session (still listed by ST until reload)
     versions: {},         // extension name -> version info
     asking: new Map(),    // extension name -> promise of the update check that is running for it
+    touched: new Map(),   // extension name -> when its files last changed on disk (read when a sort needs it)
     quick: new Set(),     // extension names the user asked to check right now
     plugin: null,         // probe answer of the optional server plugin, or null when it is not installed
     pluginProbed: false,
@@ -121,6 +126,8 @@ function getSettings() {
     if (!Array.isArray(settings.favorites)) settings.favorites = [];
     if (!Array.isArray(settings.deleted)) settings.deleted = [];
     if (!Array.isArray(settings.folders)) settings.folders = [];
+    if (!settings.addedAt || typeof settings.addedAt !== 'object' || Array.isArray(settings.addedAt)) settings.addedAt = {};
+    if (!Object.hasOwn(SORTS, settings.sort)) settings.sort = 'default';
     if (!settings.folderOf || typeof settings.folderOf !== 'object' || Array.isArray(settings.folderOf)) settings.folderOf = {};
     return settings;
 }
@@ -398,6 +405,78 @@ function matchesState(item) {
     return item.disabled ? state.showOff : state.showOn;
 }
 
+const byTime = (read, step) => (a, b) => {
+    const [x, y] = [read(a), read(b)];
+    if (!x || !y) return Number(!x) - Number(!y); // no date known: always at the end
+    return (x - y) * step;
+};
+const addedTime = (item) => (item.thirdParty && Number(getSettings().addedAt[item.name])) || 0;
+const touchedTime = (item) => (item.thirdParty && state.touched.get(item.name)) || 0;
+
+/** Ways to order the list. `date` is the date shown on each row while that order is used. */
+const SORTS = Object.freeze({
+    default: { label: '기본', hint: '즐겨찾기 → 업데이트 있는 것 → 이름', compare: (a, b) => (Number(isFav(b.name)) - Number(isFav(a.name))) || (Number(hasUpdate(b)) - Number(hasUpdate(a))) },
+    name: { label: '이름순', hint: '가나다 → ABC', compare: () => 0 },
+    nameDesc: { label: '이름 거꾸로', hint: 'ZYX → 하파타', compare: (a, b) => b.title.localeCompare(a.title, 'ko') },
+    added: { label: '최근에 받은 순', hint: '', compare: byTime(addedTime, -1), date: ['받음', addedTime] },
+    addedOld: { label: '오래전에 받은 순', hint: '', compare: byTime(addedTime, 1), date: ['받음', addedTime] },
+    touched: { label: '최근에 업데이트한 순', hint: '', compare: byTime(touchedTime, -1), date: ['업데이트', touchedTime] },
+});
+
+/** When the files of an extension changed on disk, oldest and newest, from the dates the SillyTavern server sends. */
+async function readFileDates(item, files) {
+    const dates = [];
+    for (const file of new Set(files)) {
+        try {
+            const path = file.split('/').map(encodeURIComponent).join('/');
+            const response = await fetch(`/scripts/extensions/${item.name}/${path}`, { method: 'HEAD', cache: 'no-store' });
+            const time = response.ok ? Date.parse(response.headers.get('Last-Modified') || '') : NaN;
+            if (time > 0) dates.push(time);
+        } catch { /* no date from this file */ }
+    }
+    return dates.length > 0 ? { oldest: Math.min(...dates), newest: Math.max(...dates) } : null;
+}
+
+const ownFiles = (item) => ['manifest.json', item.manifest.js, item.manifest.css].filter(file => typeof file === 'string' && file);
+
+/**
+ * Notes when each extension was received. An update rewrites only the files it changes, so the oldest
+ * file is a close guess for extensions that were there before this version; it is made once and kept.
+ */
+async function fillAdded() {
+    const settings = getSettings();
+    for (const name of Object.keys(settings.addedAt)) {
+        // Deleted somewhere else: a later install counts as new
+        if (!extensionNames.includes(name) && !state.installedNow.has(name.replace(THIRD_PARTY, '').toLowerCase())) delete settings.addedAt[name];
+    }
+    const missing = state.items.filter(item => item.thirdParty && !settings.addedAt[item.name]);
+    if (missing.length === 0) return;
+    await runPool(missing, 4, async (item) => {
+        const dates = await readFileDates(item, [...ownFiles(item), 'LICENSE', 'README.md']);
+        if (dates) settings.addedAt[item.name] = dates.oldest;
+    });
+    SillyTavern.getContext().saveSettingsDebounced();
+    if (state.open && !state.busy && SORTS[settings.sort].date) renderList();
+}
+
+/** Reads the last change of every extension, only while the list is ordered by it. */
+async function fillTouched() {
+    if (getSettings().sort !== 'touched') return;
+    const missing = state.items.filter(item => item.thirdParty && !state.touched.has(item.name));
+    if (missing.length === 0) return;
+    await runPool(missing, 4, async (item) => {
+        const dates = await readFileDates(item, ownFiles(item));
+        state.touched.set(item.name, dates ? dates.newest : 0);
+    });
+    if (state.open && !state.busy) renderList();
+}
+
+function shortDate(time) {
+    const date = new Date(time);
+    const year = date.getFullYear() === new Date().getFullYear() ? '' : `${date.getFullYear()}.`;
+    return `${year}${date.getMonth() + 1}.${date.getDate()}`;
+}
+
 function visibleItems() {
     const query = state.search.trim().toLowerCase();
     return state.items.filter(item => {
@@ -409,7 +488,7 @@ function visibleItems() {
         if (state.filter === 'fav') return isFav(item.name);
         if (state.filter === 'update') return hasUpdate(item);
         return true;
-    }).sort((a, b) => (Number(isFav(b.name)) - Number(isFav(a.name))) || (Number(hasUpdate(b)) - Number(hasUpdate(a)))); // favorites, then updates; the sort is stable, so names stay in order
+    }).sort(SORTS[getSettings().sort].compare); // the sort is stable and state.items is in name order, so ties stay in name order
 }
 
 // ---------------------------------------------------------------------------
@@ -812,6 +891,7 @@ async function doInstall(item) {
         const folderName = String(data.folderName || folder);
         const name = `${THIRD_PARTY}${folderName}`;
         state.installedNow.add(folderName.toLowerCase());
+        getSettings().addedAt[name] = Date.now();
         state.removed.delete(name);
         forgetDeleted(url);
 
@@ -904,6 +984,7 @@ async function doDelete(item) {
         const kept = rememberDeleted(item, knownSource(item.name));
         delete state.versions[item.name];
         state.removed.add(item.name);
+        delete getSettings().addedAt[item.name];
         state.installedNow.delete(item.folder.toLowerCase());
         return { status: 'ok', detail: kept ? '「최근 삭제한 확장」에 주소를 남겨 뒀어요' : '' };
     } catch (error) {
@@ -1116,8 +1197,10 @@ async function applyCart() {
     state.installs.clear();
     state.progress.clear();
     if (results.some(result => result.status === 'ok')) state.needsReload = true;
+    state.touched.clear(); // the files may have changed
     buildItems();
     renderAll();
+    void fillTouched();
     showResult(results);
 }
 
@@ -1151,6 +1234,7 @@ function createRoot() {
         el('div', { cls: 'extcart-chips' }),
         el('div', { cls: 'extcart-line' }, [
             el('div', { cls: 'extcart-checks' }),
+            el('button', { cls: 'extcart-btn extcart-small extcart-sort', type: 'button', onclick: () => showSort() }, [icon('fa-arrow-down-wide-short')]),
             el('button', { cls: 'extcart-btn extcart-small', type: 'button', title: '폴더 만들기 · 순서', 'aria-label': '폴더 만들기, 순서 바꾸기', onclick: () => openFolders() }, [icon('fa-folder-plus')]),
         ]),
         el('div', { cls: 'extcart-folder-chips' }),
@@ -1233,6 +1317,8 @@ function openCart() {
     root.hidden = false;
     fitAccentText();
     renderAll();
+    void fillAdded();
+    void fillTouched();
     void probePlugin().then(() => {
         if (!state.open) return;
         if (state.plugin) renderList();
@@ -1374,6 +1460,47 @@ function recheck() {
     else void checkVersions(true);
 }
 
+function renderSort() {
+    const { sort } = getSettings();
+    const button = root.querySelector('.extcart-sort');
+    button.classList.toggle('extcart-on', sort !== 'default');
+    button.title = `정렬: ${SORTS[sort].label}`;
+    button.setAttribute('aria-label', `정렬 방법 고르기, 지금 ${SORTS[sort].label}`);
+}
+
+function showSort() {
+    const settings = getSettings();
+    openSheet('정렬', [
+        el('div', { cls: 'extcart-sheet-actions', role: 'radiogroup', 'aria-label': '정렬 방법' }, Object.entries(SORTS).map(([key, sort]) => {
+            const on = settings.sort === key;
+            return el('button', {
+                cls: `extcart-btn extcart-wide${on ? ' extcart-primary' : ''}`, type: 'button', role: 'radio', 'aria-checked': on ? 'true' : 'false',
+                onclick: () => {
+                    settings.sort = key;
+                    SillyTavern.getContext().saveSettingsDebounced();
+                    closeSheet();
+                    renderList();
+                    root.querySelector('.extcart-list').scrollTop = 0;
+                    void fillTouched();
+                },
+            }, [icon(on ? 'fa-check' : 'fa-arrow-down-wide-short'), el('span', { text: sort.hint ? `${sort.label} (${sort.hint})` : sort.label })]);
+        })),
+        settings.folders.length > 0 ? el('button', {
+            cls: `extcart-check${settings[groupKey()] ? ' extcart-on' : ''}`, type: 'button', role: 'checkbox', 'aria-checked': settings[groupKey()] ? 'true' : 'false',
+            onclick: () => {
+                settings[groupKey()] = !settings[groupKey()];
+                SillyTavern.getContext().saveSettingsDebounced();
+                renderList();
+                showSort();
+            },
+        }, [
+            el('span', { cls: 'extcart-box', 'aria-hidden': 'true' }, settings[groupKey()] ? [el('i', { cls: 'fa-solid fa-check' })] : []),
+            el('span', { text: settings.sort === 'default' ? '폴더끼리 묶어 보기' : '이름순·받은 순 등에서도 폴더끼리 묶어 보기' }),
+        ]) : null,
+        el('div', { cls: 'extcart-hint', text: '고른 방법은 기억해요. 받은 날짜는 이 기능이 생기기 전에 받은 확장이면 파일 날짜로 짐작한 것이라 실제와 다를 수 있어요.' }),
+    ]);
+}
+
 function renderRecheck() {
     const targets = recheckTargets();
     const button = root.querySelector('.extcart-recheck');
@@ -1394,6 +1521,7 @@ function renderList() {
     const list = root.querySelector('.extcart-list');
     const items = visibleItems();
     renderRecheck();
+    renderSort();
     list.replaceChildren();
     // Extensions waiting to be installed are shown on top
     const query = state.search.trim().toLowerCase();
@@ -1424,9 +1552,15 @@ function renderList() {
     }
 }
 
+/** The setting that says whether the order in use is grouped by folder. */
+function groupKey() {
+    return getSettings().sort === 'default' ? 'groupDefault' : 'groupSorted';
+}
+
 /** Folders are shown on the "all" chip only; searches and the other chips stay one flat list, so no match is hidden. */
 function isGrouped() {
-    return state.filter === 'all' && !state.search.trim() && getSettings().folders.length > 0;
+    const settings = getSettings();
+    return state.filter === 'all' && !state.search.trim() && settings.folders.length > 0 && Boolean(settings[groupKey()]);
 }
 
 /** Heading of a folder. `folder` is null for the group of extensions without a folder. */
@@ -1541,6 +1675,8 @@ function buildRow(item) {
 
     const meta = el('div', { cls: 'extcart-meta' });
     if (item.manifest.version) meta.append(el('span', { text: `v${item.manifest.version}` }));
+    const { date } = SORTS[getSettings().sort];
+    if (date && date[1](item)) meta.append(el('span', { text: `${date[0]} ${shortDate(date[1](item))}` }));
     if (item.disabled) meta.append(el('span', { cls: 'extcart-tag extcart-tag-off', text: '꺼짐' }));
     if (state.quick.has(item.name)) meta.append(el('span', { cls: 'extcart-tag extcart-tag-run', text: '확인 중…' }));
     if (hasUpdate(item)) meta.append(el('span', { cls: 'extcart-tag extcart-tag-up' }, [icon('fa-circle-up'), el('span', { text: '업데이트 있음' })]));
